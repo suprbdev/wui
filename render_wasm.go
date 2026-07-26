@@ -76,7 +76,7 @@ func (r *wasmRenderer) Render(el Element) {
 
 func (r *wasmRenderer) collectInputValues(doc js.Value) map[string]string {
 	values := make(map[string]string)
-	nodeList := r.root.Call("querySelectorAll", `input:not([type="checkbox"])`)
+	nodeList := r.root.Call("querySelectorAll", `input:not([type="checkbox"]), textarea`)
 	length := nodeList.Get("length").Int()
 	for i := 0; i < length; i++ {
 		n := nodeList.Call("item", i)
@@ -117,9 +117,164 @@ func (r *wasmRenderer) renderEl(el Element, doc js.Value) js.Value {
 		return r.renderLink(e, doc)
 	case TableEl:
 		return r.renderTable(e, doc)
+	case EmptyEl:
+		// A zero-size, non-rendering placeholder keeps appendChild
+		// callers uniform without affecting layout.
+		return doc.Call("createDocumentFragment")
+	case SpacerEl:
+		return r.renderSpacer(e, doc)
+	case DividerEl:
+		return r.renderDivider(e, doc)
+	case ProgressEl:
+		return r.renderProgress(e, doc)
+	case SpinnerEl:
+		return r.renderSpinner(e, doc)
+	case SelectEl:
+		return r.renderSelect(e, doc)
+	case TextAreaEl:
+		return r.renderTextArea(e, doc)
 	default:
 		return doc.Call("createElement", "span")
 	}
+}
+
+// renderSpacer emits fixed blank space, or a flex:1 stretch when Size is
+// zero — the CSS analogue of the TUI's leftover-width distribution.
+func (r *wasmRenderer) renderSpacer(e SpacerEl, doc js.Value) js.Value {
+	n := doc.Call("createElement", "span")
+	if e.Size <= 0 {
+		n.Set("style", "flex:1 1 auto;")
+		return n
+	}
+	// Size is cells: ch horizontally and lh vertically, matching how
+	// every other dimension crosses over. flex-basis covers whichever
+	// axis the parent Box runs along.
+	n.Set("style", fmt.Sprintf(
+		"flex:0 0 auto;width:%dch;height:%dem;height:%dlh;", e.Size, e.Size, e.Size))
+	return n
+}
+
+func (r *wasmRenderer) renderDivider(e DividerEl, doc js.Value) js.Value {
+	if e.Label == "" {
+		n := doc.Call("createElement", "hr")
+		n.Set("className", "wui-divider")
+		applyStyle(n, e.Style)
+		return n
+	}
+	n := doc.Call("createElement", "div")
+	n.Set("className", "wui-divider-labeled")
+	applyStyle(n, e.Style)
+	label := doc.Call("createElement", "span")
+	label.Set("textContent", e.Label)
+	n.Call("appendChild", label)
+	return n
+}
+
+// renderProgress uses <progress>, the semantic element, styled by the
+// base CSS to read like the TUI's block bar.
+func (r *wasmRenderer) renderProgress(e ProgressEl, doc js.Value) js.Value {
+	wrap := doc.Call("createElement", "span")
+	wrap.Set("className", "wui-progress")
+
+	bar := doc.Call("createElement", "progress")
+	v := clampUnit(e.Value)
+	bar.Set("max", 1)
+	bar.Set("value", v)
+	width := e.Width
+	if width <= 0 {
+		width = 20
+	}
+	bar.Set("style", fmt.Sprintf("width:%dch;", width))
+	applyStyle(bar, e.Style)
+	wrap.Call("appendChild", bar)
+
+	if e.ShowLabel {
+		label := doc.Call("createElement", "span")
+		label.Set("textContent", fmt.Sprintf(" %d%%", int(v*100+0.5)))
+		wrap.Call("appendChild", label)
+	}
+	return wrap
+}
+
+// renderSpinner draws the same glyph cycle as the TUI, so an app's frame
+// counter animates identically on both platforms.
+func (r *wasmRenderer) renderSpinner(e SpinnerEl, doc js.Value) js.Value {
+	n := doc.Call("createElement", "span")
+	text := spinnerGlyph(e.Frame)
+	if e.Label != "" {
+		text += " " + e.Label
+	}
+	n.Set("textContent", text)
+	applyStyle(n, e.Style)
+	return n
+}
+
+func (r *wasmRenderer) renderSelect(e SelectEl, doc js.Value) js.Value {
+	n := doc.Call("createElement", "select")
+	n.Set("id", e.ID)
+	if e.Disabled {
+		n.Set("disabled", true)
+	}
+	applyStyle(n, e.Style)
+
+	for _, o := range e.Options {
+		opt := doc.Call("createElement", "option")
+		opt.Set("value", o.Value)
+		label := o.Label
+		if label == "" {
+			label = o.Value
+		}
+		opt.Set("textContent", label)
+		if o.Value == e.Value {
+			opt.Set("selected", true)
+		}
+		n.Call("appendChild", opt)
+	}
+
+	spec := e
+	changeFn := js.FuncOf(func(this js.Value, args []js.Value) any {
+		val := args[0].Get("target").Get("value").String()
+		r.dispatch(selectChangeMsg(spec, val))
+		return nil
+	})
+	r.addFunc(changeFn)
+	n.Call("addEventListener", "change", changeFn)
+	return n
+}
+
+func (r *wasmRenderer) renderTextArea(e TextAreaEl, doc js.Value) js.Value {
+	n := doc.Call("createElement", "textarea")
+	n.Set("id", e.ID)
+	rows := e.Rows
+	if rows <= 0 {
+		rows = 4
+	}
+	n.Set("rows", rows)
+	n.Set("placeholder", e.Placeholder)
+	if e.Disabled {
+		n.Set("disabled", true)
+	}
+
+	// Same rule as single-line inputs: keep in-progress typing across
+	// the full-tree replace unless the app changed the spec value.
+	val := e.Value
+	if prev, ok := r.prevValues[e.ID]; ok && r.lastSpec[e.ID] == e.Value {
+		val = prev
+	}
+	r.lastSpec[e.ID] = e.Value
+	n.Set("value", val)
+	applyStyle(n, e.Style)
+
+	if e.OnChange != nil {
+		onChange := e.OnChange
+		inputFn := js.FuncOf(func(this js.Value, args []js.Value) any {
+			r.dispatch(onChange(args[0].Get("target").Get("value").String()))
+			return nil
+		})
+		r.addFunc(inputFn)
+		n.Call("addEventListener", "input", inputFn)
+	}
+	return n
 }
 
 func (r *wasmRenderer) renderText(e TextEl, doc js.Value) js.Value {
@@ -304,7 +459,7 @@ func (r *wasmRenderer) renderForm(e FormEl, doc js.Value) js.Value {
 // state flows through OnToggle/ToggleMsg instead.
 func collectFormValues(formNode js.Value) map[string]string {
 	values := make(map[string]string)
-	nodeList := formNode.Call("querySelectorAll", `input:not([type="checkbox"])`)
+	nodeList := formNode.Call("querySelectorAll", `input:not([type="checkbox"]), textarea, select`)
 	length := nodeList.Get("length").Int()
 	for i := 0; i < length; i++ {
 		input := nodeList.Call("item", i)
@@ -549,7 +704,148 @@ body {
   padding: 0 1ch;
   text-align: left;
 }
+/* No border by default, matching the TUI: a TextArea inside a Card
+   must not draw a second frame inside the card's. Opt in with
+   Style.Border. */
+#wui-root textarea {
+  font: inherit;
+  color: inherit;
+  background: #1f2128;
+  border: none;
+  border-radius: 3px;
+  padding: 0 1ch;
+  resize: vertical;
+  width: 100%;
+  box-sizing: border-box;
+}
+#wui-root textarea:focus { outline: 1px solid #7aa2f7; }
+#wui-root select {
+  font: inherit;
+  color: inherit;
+  background: #1f2128;
+  border: 1px solid #3a3d46;
+  border-radius: 3px;
+  padding: 0 1ch;
+}
+#wui-root select:focus { outline: none; border-color: #7aa2f7; }
+#wui-root hr.wui-divider {
+  border: none;
+  border-top: 1px solid #3a3d46;
+  margin: 0.5lh 0;
+  width: 100%;
+}
+/* A labelled divider is the label with a rule running off each side,
+   matching the TUI's "── Label ──────". */
+#wui-root .wui-divider-labeled {
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  width: 100%;
+}
+#wui-root .wui-divider-labeled::before,
+#wui-root .wui-divider-labeled::after {
+  content: "";
+  border-top: 1px solid #3a3d46;
+  flex: 1 1 auto;
+}
+#wui-root .wui-divider-labeled::before { flex-grow: 0; width: 2ch; }
+#wui-root .wui-progress { display: inline-flex; align-items: center; }
+#wui-root progress {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 1lh;
+  vertical-align: middle;
+}
+#wui-root progress::-webkit-progress-bar { background: #1f2128; }
+#wui-root progress::-webkit-progress-value { background: #7aa2f7; }
+#wui-root progress::-moz-progress-bar { background: #7aa2f7; }
+
+/* Status bar: a fixed strip across the bottom of the viewport,
+   mirroring the TUI's reverse-video bottom row. */
+body.wui-has-status #wui-root { padding-bottom: 3lh; }
+#wui-status {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 2ch;
+  padding: 0 1ch;
+  background: #e6e6e6;
+  color: #14151a;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.6;
+  white-space: pre;
+  overflow: hidden;
+}
+#wui-status .wui-status-side { display: flex; gap: 0; min-width: 0; }
+#wui-status .wui-status-sep { opacity: 0.5; }
+#wui-status .wui-status-right { justify-content: flex-end; }
 `
+
+// renderStatus draws (or removes) the fixed bottom status strip. It
+// lives outside #wui-root so the full-tree replace never touches it.
+func renderStatus(doc js.Value, s Status) {
+	body := doc.Get("body")
+	existing := doc.Call("getElementById", "wui-status")
+
+	if s.Hidden || s.Empty() {
+		if !existing.IsNull() {
+			existing.Call("remove")
+		}
+		body.Get("classList").Call("remove", "wui-has-status")
+		return
+	}
+
+	bar := existing
+	if bar.IsNull() {
+		bar = doc.Call("createElement", "div")
+		bar.Set("id", "wui-status")
+		body.Call("appendChild", bar)
+	}
+	bar.Set("innerHTML", "")
+	if css := styleToCSS(s.Style); css != "" {
+		bar.Set("style", css)
+	}
+	body.Get("classList").Call("add", "wui-has-status")
+
+	left, right := s.sides()
+	bar.Call("appendChild", statusSide(doc, left, s.separator(), false))
+	bar.Call("appendChild", statusSide(doc, right, s.separator(), true))
+}
+
+// statusSide builds one aligned group of status segments, separators
+// included.
+func statusSide(doc js.Value, items []StatusItem, sep string, right bool) js.Value {
+	n := doc.Call("createElement", "div")
+	class := "wui-status-side"
+	if right {
+		class += " wui-status-right"
+	}
+	n.Set("className", class)
+
+	first := true
+	for _, it := range items {
+		if it.Text == "" {
+			continue
+		}
+		if !first {
+			s := doc.Call("createElement", "span")
+			s.Set("className", "wui-status-sep")
+			s.Set("textContent", sep)
+			n.Call("appendChild", s)
+		}
+		first = false
+
+		seg := doc.Call("createElement", "span")
+		seg.Set("textContent", it.Text)
+		applyStyle(seg, it.Style)
+		n.Call("appendChild", seg)
+	}
+	return n
+}
 
 // injectBaseCSS appends the default stylesheet to <head>, once.
 func injectBaseCSS(doc js.Value) {

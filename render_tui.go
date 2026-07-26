@@ -26,7 +26,17 @@ type tuiRenderer struct {
 	FocusedID     string
 
 	inputs map[string]*tuiInputState
+	areas  map[string]*tuiAreaState
 	zones  *zone.Manager
+}
+
+// tuiAreaState holds the live text of a TextArea plus the spec value it
+// was last synced from, mirroring tuiInputState. The TUI edits areas
+// with a simple line buffer rather than a bubbles widget, so multi-line
+// editing stays dependency-free.
+type tuiAreaState struct {
+	value    string
+	lastSpec string
 }
 
 // tuiInputState pairs a live bubbles text input with the spec Value it
@@ -42,6 +52,7 @@ func newTUIRenderer(width, height int, zones *zone.Manager) *tuiRenderer {
 		Width:  width,
 		Height: height,
 		inputs: make(map[string]*tuiInputState),
+		areas:  make(map[string]*tuiAreaState),
 		zones:  zones,
 	}
 }
@@ -61,6 +72,11 @@ type focusable struct {
 	IsInput  bool
 	Activate func() Msg // nil for inputs and submit buttons
 	Form     *FormEl
+
+	// Cycle is non-nil for Select elements: it produces the Msg for
+	// moving the selection by delta options, so arrow keys can step
+	// through the list the way a browser dropdown does.
+	Cycle func(delta int) Msg
 }
 
 // collectFocusables walks the tree and returns focus-ring entries in
@@ -83,6 +99,20 @@ func collectFocusables(el Element) []focusable {
 			} else if form != nil && form.OnSubmit != nil {
 				out = append(out, focusable{ID: buttonFocusKey(v), Form: form})
 			}
+		case TextAreaEl:
+			if v.ID != "" {
+				out = append(out, focusable{ID: v.ID, IsInput: true, Form: form})
+			}
+		case SelectEl:
+			if v.Disabled || v.ID == "" {
+				return
+			}
+			sel := v
+			out = append(out, focusable{
+				ID:    sel.ID,
+				Form:  form,
+				Cycle: func(delta int) Msg { return selectChangeMsg(sel, selectCycle(sel, delta)) },
+			})
 		case CheckboxEl:
 			if v.Disabled {
 				return
@@ -133,6 +163,19 @@ func (r *tuiRenderer) formValues(form FormEl) map[string]string {
 			} else {
 				values[v.ID] = v.Value
 			}
+		case TextAreaEl:
+			if v.ID == "" {
+				return
+			}
+			if st, ok := r.areas[v.ID]; ok {
+				values[v.ID] = st.value
+			} else {
+				values[v.ID] = v.Value
+			}
+		case SelectEl:
+			if v.ID != "" {
+				values[v.ID] = v.Value
+			}
 		case BoxEl:
 			for _, c := range v.Children {
 				walk(c)
@@ -166,35 +209,27 @@ func focusableIDs(items []focusable) []string {
 }
 
 func findInputByID(el Element, id string) *TextInputEl {
-	switch v := el.(type) {
-	case TextInputEl:
-		if v.ID == id {
-			return &v
-		}
-	case BoxEl:
-		for _, c := range v.Children {
-			if found := findInputByID(c, id); found != nil {
-				return found
-			}
-		}
-	case FormEl:
-		for _, c := range v.Children {
-			if found := findInputByID(c, id); found != nil {
-				return found
-			}
-		}
-	case ListEl:
-		for _, c := range v.Items {
-			if found := findInputByID(c, id); found != nil {
-				return found
-			}
-		}
-	case ScrollAreaEl:
-		return findInputByID(v.Child, id)
-	case CardEl:
-		return findInputByID(v.Child, id)
+	found, ok := Find(el, func(e Element) bool {
+		v, isInput := e.(TextInputEl)
+		return isInput && v.ID == id
+	})
+	if !ok {
+		return nil
 	}
-	return nil
+	v := found.(TextInputEl)
+	return &v
+}
+
+func findAreaByID(el Element, id string) *TextAreaEl {
+	found, ok := Find(el, func(e Element) bool {
+		v, isArea := e.(TextAreaEl)
+		return isArea && v.ID == id
+	})
+	if !ok {
+		return nil
+	}
+	v := found.(TextAreaEl)
+	return &v
 }
 
 // ensureInput creates (if absent) and syncs placeholder/value for the
@@ -266,9 +301,197 @@ func (r *tuiRenderer) renderEl(el Element) string {
 		return r.renderLink(e)
 	case TableEl:
 		return r.renderTable(e)
+	case EmptyEl:
+		return ""
+	case SpacerEl:
+		return r.renderSpacer(e)
+	case DividerEl:
+		return r.renderDivider(e)
+	case ProgressEl:
+		return r.renderProgress(e)
+	case SpinnerEl:
+		return r.renderSpinner(e)
+	case SelectEl:
+		return r.renderSelect(e)
+	case TextAreaEl:
+		return r.renderTextArea(e)
 	default:
 		return ""
 	}
+}
+
+// renderSpacer draws fixed blank space. A zero-size (Flex) spacer has no
+// intrinsic size here — renderBox distributes leftover width to it.
+func (r *tuiRenderer) renderSpacer(e SpacerEl) string {
+	if e.Size <= 0 {
+		return ""
+	}
+	return strings.Repeat(" ", e.Size)
+}
+
+// renderDivider draws a horizontal rule, embedding the label when set:
+// "── Label ──────". Width comes from Style.Width, else the terminal
+// width.
+func (r *tuiRenderer) renderDivider(e DividerEl) string {
+	width := e.Style.Width
+	if width <= 0 {
+		width = r.Width
+	}
+	if width < 2 {
+		width = 2
+	}
+	style := styleToLipgloss(e.Style).UnsetWidth()
+	if e.Label == "" {
+		return style.Render(strings.Repeat("─", width))
+	}
+	label := " " + e.Label + " "
+	lw := lipgloss.Width(label)
+	if lw >= width {
+		return style.Render(truncate(label, width))
+	}
+	lead := 2
+	if lead > width-lw {
+		lead = width - lw
+	}
+	return style.Render(strings.Repeat("─", lead) + label + strings.Repeat("─", width-lw-lead))
+}
+
+// renderProgress draws a determinate bar: filled glyphs up to Value,
+// track glyphs after, optionally followed by a percentage.
+func (r *tuiRenderer) renderProgress(e ProgressEl) string {
+	width := e.Width
+	if width <= 0 {
+		width = 20
+	}
+	filledRune, emptyRune := e.FilledRune, e.EmptyRune
+	if filledRune == "" {
+		filledRune = "█"
+	}
+	if emptyRune == "" {
+		emptyRune = "░"
+	}
+
+	v := clampUnit(e.Value)
+	filled := int(v*float64(width) + 0.5)
+	if filled > width {
+		filled = width
+	}
+
+	barStyle := styleToLipgloss(e.Style).UnsetWidth()
+	bar := barStyle.Render(strings.Repeat(filledRune, filled)) +
+		lipgloss.NewStyle().Faint(true).Render(strings.Repeat(emptyRune, width-filled))
+	if e.ShowLabel {
+		bar += " " + strconv.Itoa(int(v*100+0.5)) + "%"
+	}
+	return bar
+}
+
+func (r *tuiRenderer) renderSpinner(e SpinnerEl) string {
+	out := spinnerGlyph(e.Frame)
+	if e.Label != "" {
+		out += " " + e.Label
+	}
+	return styleToLipgloss(e.Style).Render(out)
+}
+
+// renderSelect draws the current option between cycling affordances —
+// "< Medium >" — reversed when focused, mirroring how the HTML <select>
+// shows its current value.
+func (r *tuiRenderer) renderSelect(e SelectEl) string {
+	label := "< " + selectLabel(e) + " >"
+	style := styleToLipgloss(e.Style)
+	if e.Disabled {
+		return style.Faint(true).Render(label)
+	}
+	if r.FocusedID == e.ID {
+		style = style.Reverse(true)
+	}
+	out := style.Render(label)
+	if e.ID != "" {
+		out = r.zones.Mark(e.ID, out)
+	}
+	return out
+}
+
+// renderTextArea draws the area's current text inside a bordered box
+// Rows lines tall, showing the placeholder when empty and a cursor when
+// focused.
+func (r *tuiRenderer) renderTextArea(e TextAreaEl) string {
+	rows := e.Rows
+	if rows <= 0 {
+		rows = 4
+	}
+	value := r.ensureArea(e)
+	focused := r.FocusedID == e.ID
+
+	body := value
+	faint := false
+	if body == "" && !focused {
+		body = e.Placeholder
+		faint = body != ""
+	}
+	if focused {
+		body += "▏"
+	}
+
+	lines := strings.Split(body, "\n")
+	for len(lines) < rows {
+		lines = append(lines, "")
+	}
+	if len(lines) > rows {
+		// Keep the tail visible while typing past the bottom.
+		lines = lines[len(lines)-rows:]
+	}
+
+	inner := strings.Join(lines, "\n")
+	if faint {
+		inner = lipgloss.NewStyle().Faint(true).Render(inner)
+	}
+
+	width := e.Style.Width
+	if width <= 0 {
+		width = 40
+	}
+	// Border is opt-in via Style, like every other element — a
+	// TextArea inside a Card must not draw a second frame inside the
+	// card's. Focus is shown by tinting whichever frame exists, or by
+	// the cursor alone when there is none.
+	box := styleToLipgloss(e.Style).Width(width).Height(rows)
+	if e.Disabled {
+		box = box.Faint(true)
+	} else if focused && e.Style.Border {
+		box = box.BorderForeground(lipgloss.Color("4"))
+	}
+	out := box.Render(inner)
+	if e.ID != "" {
+		out = r.zones.Mark(e.ID, out)
+	}
+	return out
+}
+
+// ensureArea returns the live text for a TextArea, re-syncing from the
+// spec only when the app changed it programmatically — the same rule
+// ensureInput applies to single-line inputs.
+func (r *tuiRenderer) ensureArea(spec TextAreaEl) string {
+	st, ok := r.areas[spec.ID]
+	if !ok {
+		r.areas[spec.ID] = &tuiAreaState{value: spec.Value, lastSpec: spec.Value}
+		return spec.Value
+	}
+	if spec.Value != st.lastSpec {
+		st.value = spec.Value
+		st.lastSpec = spec.Value
+	}
+	return st.value
+}
+
+// setArea stores new text for a TextArea after an edit.
+func (r *tuiRenderer) setArea(id, value string) {
+	if st, ok := r.areas[id]; ok {
+		st.value = value
+		return
+	}
+	r.areas[id] = &tuiAreaState{value: value, lastSpec: value}
 }
 
 func (r *tuiRenderer) renderText(e TextEl) string {
@@ -280,6 +503,7 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 	for _, c := range e.Children {
 		parts = append(parts, r.renderEl(c))
 	}
+	r.expandFlexSpacers(e, parts)
 	if e.Gap > 0 {
 		gap := strings.Repeat(" ", e.Gap)
 		if e.Direction == Column {
@@ -301,6 +525,65 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		out = lipgloss.JoinVertical(alignToPosition(e.Align), parts...)
 	}
 	return styleToLipgloss(e.Style).Render(out)
+}
+
+// expandFlexSpacers fills zero-size (Flex) spacers in a Row with the
+// width left over after the fixed children, splitting it evenly between
+// them. It writes into parts in place. Columns have no bounded height
+// to distribute here, so flex spacers there stay empty.
+func (r *tuiRenderer) expandFlexSpacers(e BoxEl, parts []string) {
+	if e.Direction != Row {
+		return
+	}
+	var flexIdx []int
+	for i, c := range e.Children {
+		if sp, ok := c.(SpacerEl); ok && sp.Size <= 0 {
+			flexIdx = append(flexIdx, i)
+		}
+	}
+	if len(flexIdx) == 0 {
+		return
+	}
+
+	avail := e.Style.Width
+	if avail <= 0 {
+		avail = r.Width
+	}
+	avail -= e.Style.Padding[1] + e.Style.Padding[3]
+	used := 0
+	for i, p := range parts {
+		if !containsInt(flexIdx, i) {
+			used += lipgloss.Width(p)
+		}
+	}
+	if e.Gap > 0 && len(parts) > 1 {
+		used += e.Gap * (len(parts) - 1)
+	}
+
+	slack := avail - used
+	if slack <= 0 {
+		return
+	}
+	each := slack / len(flexIdx)
+	extra := slack % len(flexIdx)
+	for n, i := range flexIdx {
+		w := each
+		if n < extra {
+			w++
+		}
+		if w > 0 {
+			parts[i] = strings.Repeat(" ", w)
+		}
+	}
+}
+
+func containsInt(s []int, v int) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 // alignToPosition maps Align onto a lipgloss join position: the
@@ -481,8 +764,15 @@ func styleToLipgloss(s Style) lipgloss.Style {
 	if s.Underline {
 		ls = ls.Underline(true)
 	}
+	if s.Faint {
+		ls = ls.Faint(true)
+	}
+	if s.Strike {
+		ls = ls.Strikethrough(true)
+	}
 	if s.Width > 0 {
 		ls = ls.Width(s.Width)
+		ls = ls.Align(alignToPosition(s.Align))
 	}
 	if s.Height > 0 {
 		ls = ls.Height(s.Height)

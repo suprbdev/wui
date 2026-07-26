@@ -25,6 +25,12 @@ type config struct {
 	serveAddr    string
 	webDir       string
 	noBaseCSS    bool
+	keyMap       KeyMap
+	status       StatusFunc
+	noStatusBar  bool
+	title        string
+	noAltScreen  bool
+	noMouse      bool
 }
 
 // Option configures a Program at construction time.
@@ -57,6 +63,60 @@ func WithoutBaseCSS() Option {
 	return func(c *config) { c.noBaseCSS = true }
 }
 
+// WithKeyMap registers the app's key map with the runtime. wui does not
+// dispatch it for you — Update stays the single place where state
+// changes — but registering it means the status bar shows the shortcuts
+// automatically, and Program.KeyMap can be consulted when building a
+// help view.
+func WithKeyMap(km KeyMap) Option {
+	return func(c *config) { c.keyMap = km }
+}
+
+// WithStatus supplies the status line content, replacing wui's default
+// (the web URL plus the key map's short help). It is called on every
+// frame with the current model:
+//
+//	wui.WithStatus(func(m wui.Model) wui.Status {
+//	    return wui.NewStatus().
+//	        Left(m.(model).file).
+//	        Right(fmt.Sprintf("%d items", len(m.(model).items)))
+//	})
+//
+// Returning a Status with no items falls back to the default bar;
+// return NewStatus().Hide() to suppress the bar for a frame.
+//
+// The bar renders in both TUI and WASM builds. In the browser it is a
+// fixed strip at the bottom of the viewport.
+func WithStatus(f StatusFunc) Option {
+	return func(c *config) { c.status = f }
+}
+
+// WithoutStatusBar suppresses the status line on both platforms, even
+// when WithWebServer or WithKeyMap would otherwise populate it.
+func WithoutStatusBar() Option {
+	return func(c *config) { c.noStatusBar = true }
+}
+
+// WithTitle sets the application title. In WASM builds it becomes
+// document.title; in the TUI it sets the terminal window title.
+func WithTitle(title string) Option {
+	return func(c *config) { c.title = title }
+}
+
+// WithoutAltScreen runs the TUI inline in the terminal's normal buffer
+// instead of the alternate screen, so the final frame stays in the
+// scrollback after exit. It has no effect in WASM builds.
+func WithoutAltScreen() Option {
+	return func(c *config) { c.noAltScreen = true }
+}
+
+// WithoutMouse disables TUI mouse tracking, leaving click and scroll
+// events to the terminal (so text selection works normally). It has no
+// effect in WASM builds.
+func WithoutMouse() Option {
+	return func(c *config) { c.noMouse = true }
+}
+
 // Program is the wui runtime. Construct with NewProgram and call Run.
 type Program struct {
 	model Model
@@ -76,4 +136,23 @@ func NewProgram(m Model, opts ...Option) *Program {
 // Run starts the program loop, blocking until the program exits.
 func (p *Program) Run() error {
 	return p.run()
+}
+
+// KeyMap returns the key map registered with WithKeyMap, or the zero
+// KeyMap when none was set.
+func (p *Program) KeyMap() KeyMap { return p.cfg.keyMap }
+
+// pathSuffix returns the model's current Path as a URL hash fragment
+// ("#/settings"), or "" when the model is not a Pather or sits at the
+// root. Both platforms use it to keep TUI and browser addressable at
+// the same locations.
+func (p *Program) pathSuffix() string {
+	pather, ok := p.model.(Pather)
+	if !ok {
+		return ""
+	}
+	if path := pather.Path(); path != "" && path != "/" {
+		return "#" + path
+	}
+	return ""
 }

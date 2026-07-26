@@ -33,6 +33,9 @@ func (p *Program) run() error {
 	if !p.cfg.noBaseCSS {
 		injectBaseCSS(doc)
 	}
+	if p.cfg.title != "" {
+		doc.Set("title", p.cfg.title)
+	}
 
 	p.platformState.renderer = newWASMRenderer(root, p.dispatch)
 
@@ -44,6 +47,7 @@ func (p *Program) run() error {
 
 	p.platformState.renderer.Render(p.model.View())
 	p.syncHash()
+	p.syncStatus()
 
 	// Route the initial "#/path" fragment and subsequent hash changes
 	// (back/forward navigation) to the app as NavigateMsg.
@@ -184,6 +188,21 @@ func (p *Program) syncHash() {
 	js.Global().Get("history").Call("replaceState", js.Null(), "", url)
 }
 
+// webStatusURL returns the current page URL including the model's path.
+// In WASM builds the app is already the web rendering, so the default
+// status bar does not link to itself — this returns "" and the bar
+// shows only what the app and its key map provide.
+func (p *Program) webStatusURL() string { return "" }
+
+// syncStatus redraws the fixed bottom status strip for the current
+// model state.
+func (p *Program) syncStatus() {
+	if p.cfg.noStatusBar {
+		return
+	}
+	renderStatus(js.Global().Get("document"), p.buildStatus())
+}
+
 // dispatch runs the Elm update step and re-renders. It is called from
 // js.FuncOf event callbacks, which the syscall/js runtime invokes on
 // their own goroutines, so access is serialized with a mutex.
@@ -194,14 +213,40 @@ func (p *Program) dispatch(msg Msg) {
 	p.platformState.mu.Lock()
 	defer p.platformState.mu.Unlock()
 
-	newModel, cmd := p.model.Update(msg)
-	p.model = newModel
+	if p.applyMsg(msg) {
+		return
+	}
+
 	p.platformState.renderer.Render(p.model.View())
 	p.syncHash()
+	p.syncStatus()
+}
 
-	if cmd != nil {
-		go func() {
-			p.dispatch(cmd())
-		}()
+// applyMsg runs one Msg (unpacking batches, honouring quit) through
+// Update and schedules any resulting Cmds. It reports whether the
+// program is shutting down, in which case the caller skips re-rendering.
+// The caller holds the mutex.
+func (p *Program) applyMsg(msg Msg) (quit bool) {
+	for _, m := range unpackBatch(msg) {
+		if _, isQuit := m.(QuitMsg); isQuit {
+			p.stop()
+			return true
+		}
+		newModel, cmd := p.model.Update(m)
+		p.model = newModel
+		if cmd != nil {
+			go func(c Cmd) { p.dispatch(c()) }(cmd)
+		}
+	}
+	return false
+}
+
+// stop ends the event loop, unblocking run. It is idempotent so a
+// second QuitMsg cannot close the channel twice.
+func (p *Program) stop() {
+	select {
+	case <-p.platformState.done:
+	default:
+		close(p.platformState.done)
 	}
 }

@@ -27,14 +27,26 @@ func newProgram(m Model, cfg config) *Program {
 		focus:    newTUIFocusManager(),
 		zones:    zones,
 	}
-	return &Program{
+	p := &Program{
 		model: m,
 		cfg:   cfg,
 		platformState: platformState{
-			adapter:    adapter,
-			teaProgram: tea.NewProgram(adapter, tea.WithAltScreen(), tea.WithMouseCellMotion()),
+			adapter: adapter,
 		},
 	}
+	// The adapter needs the Program to resolve the status line, which
+	// depends on the live model and on config.
+	adapter.program = p
+
+	opts := []tea.ProgramOption{}
+	if !cfg.noAltScreen {
+		opts = append(opts, tea.WithAltScreen())
+	}
+	if !cfg.noMouse {
+		opts = append(opts, tea.WithMouseCellMotion())
+	}
+	p.teaProgram = tea.NewProgram(adapter, opts...)
+	return p
 }
 
 func (p *Program) run() error {
@@ -47,8 +59,20 @@ func (p *Program) run() error {
 		go http.Serve(ln, http.FileServer(http.Dir(p.cfg.webDir)))
 		p.adapter.serveURL = webserver.URL(ln.Addr())
 	}
-	_, err := p.teaProgram.Run()
+	final, err := p.teaProgram.Run()
+	if a, ok := final.(*teaAdapter); ok {
+		p.model = a.model
+	}
 	return err
+}
+
+// webStatusURL returns the URL of the served web build, including the
+// model's current path, or "" when WithWebServer is not active.
+func (p *Program) webStatusURL() string {
+	if p.adapter == nil || p.adapter.serveURL == "" {
+		return ""
+	}
+	return p.adapter.serveURL + p.pathSuffix()
 }
 
 // teaAdapter bridges a wui.Model into a tea.Model.
@@ -58,10 +82,15 @@ type teaAdapter struct {
 	focus    *tuiFocusManager
 	zones    *zone.Manager
 	serveURL string // non-empty when WithWebServer is active
+	program  *Program
 }
 
 func (a *teaAdapter) Init() tea.Cmd {
-	return wuiCmdToTea(a.model.Init())
+	cmds := []tea.Cmd{wuiCmdToTea(a.model.Init())}
+	if a.program != nil && a.program.cfg.title != "" {
+		cmds = append(cmds, tea.SetWindowTitle(a.program.cfg.title))
+	}
+	return tea.Batch(cmds...)
 }
 
 func (a *teaAdapter) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -69,9 +98,7 @@ func (a *teaAdapter) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		a.renderer.Width = m.Width
 		a.renderer.Height = m.Height
-		newModel, cmd := a.model.Update(ResizeMsg{Width: m.Width, Height: m.Height})
-		a.model = newModel
-		return a, wuiCmdToTea(cmd)
+		return a, a.apply(ResizeMsg{Width: m.Width, Height: m.Height})
 
 	case tea.KeyMsg:
 		return a.handleKey(m)
@@ -79,13 +106,44 @@ func (a *teaAdapter) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return a.handleMouse(m)
 
+	case QuitMsg:
+		return a, tea.Quit
+
+	case BatchMsg:
+		// Deliver each batched Msg through Update in order, collecting
+		// the Cmds they return.
+		var cmds []tea.Cmd
+		for _, sub := range unpackBatch(m) {
+			if _, isQuit := sub.(QuitMsg); isQuit {
+				return a, tea.Quit
+			}
+			cmds = append(cmds, a.apply(sub))
+		}
+		return a, tea.Batch(cmds...)
+
 	default:
 		// Anything else (including app-defined Msg values returned
 		// from a Cmd and sent back via tea) goes straight to the
 		// user's Update.
-		newModel, cmd := a.model.Update(m)
-		a.model = newModel
-		return a, wuiCmdToTea(cmd)
+		return a, a.apply(m)
+	}
+}
+
+// apply runs one Msg through the user's Update, stores the new model,
+// and converts the returned Cmd. It is the single funnel every message
+// path goes through, so model replacement never gets skipped.
+func (a *teaAdapter) apply(msg Msg) tea.Cmd {
+	newModel, cmd := a.model.Update(msg)
+	a.model = newModel
+	a.syncProgramModel()
+	return wuiCmdToTea(cmd)
+}
+
+// syncProgramModel keeps Program.model pointing at the live model, so
+// StatusFunc and Pather see current state.
+func (a *teaAdapter) syncProgramModel() {
+	if a.program != nil {
+		a.program.model = a.model
 	}
 }
 
@@ -115,13 +173,12 @@ func (a *teaAdapter) handleKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if focusedID != "" {
 		if newModel, cmd, handled := a.routeKeyToFocused(focusedID, focusables, m); handled {
 			a.model = newModel
+			a.syncProgramModel()
 			return a, cmd
 		}
 	}
 
-	newModel, cmd := a.model.Update(KeyMsg{Key: key, Rune: firstRune(key)})
-	a.model = newModel
-	return a, wuiCmdToTea(cmd)
+	return a, a.apply(KeyMsg{Key: key, Rune: firstRune(key)})
 }
 
 // handleMouse activates the clickable element (button, link, input)
@@ -150,14 +207,10 @@ func (a *teaAdapter) handleMouse(m tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 		if f.Activate != nil {
-			newModel, cmd := a.model.Update(f.Activate())
-			a.model = newModel
-			return a, wuiCmdToTea(cmd)
+			return a, a.apply(f.Activate())
 		}
 		if msg := a.submitForm(f.Form); msg != nil {
-			newModel, cmd := a.model.Update(msg)
-			a.model = newModel
-			return a, wuiCmdToTea(cmd)
+			return a, a.apply(msg)
 		}
 		return a, nil
 	}
@@ -181,6 +234,24 @@ func (a *teaAdapter) routeKeyToFocused(focusedID string, focusables []focusable,
 		return a.model, nil, false
 	}
 
+	if target.Cycle != nil {
+		// A Select: left/right (and up/down) step through the options,
+		// Enter and Space advance — the terminal analogue of opening a
+		// dropdown and picking the next entry.
+		delta := 0
+		switch m.String() {
+		case "left", "up":
+			delta = -1
+		case "right", "down", "enter", " ", "space":
+			delta = 1
+		}
+		if delta == 0 {
+			return a.model, nil, true
+		}
+		newModel, cmd := a.model.Update(target.Cycle(delta))
+		return newModel, wuiCmdToTea(cmd), true
+	}
+
 	if !target.IsInput {
 		// Enter or Space activates, matching native browser buttons
 		// and checkboxes.
@@ -195,6 +266,10 @@ func (a *teaAdapter) routeKeyToFocused(focusedID string, focusables []focusable,
 			}
 		}
 		return a.model, nil, true
+	}
+
+	if area := findAreaByID(a.model.View(), focusedID); area != nil {
+		return a.routeKeyToArea(*area, m)
 	}
 
 	el := findInputByID(a.model.View(), focusedID)
@@ -232,6 +307,50 @@ func (a *teaAdapter) routeKeyToFocused(focusedID string, focusables []focusable,
 	return a.model, nil, true
 }
 
+// routeKeyToArea edits a focused TextArea's buffer. Unlike a single
+// line input, Enter inserts a newline rather than submitting — matching
+// <textarea> in the browser — so a form containing one is submitted
+// from its submit button.
+func (a *teaAdapter) routeKeyToArea(el TextAreaEl, m tea.KeyMsg) (Model, tea.Cmd, bool) {
+	value := a.renderer.ensureArea(el)
+	next := value
+
+	switch m.String() {
+	case "enter":
+		next = value + "\n"
+	case "backspace":
+		if r := []rune(value); len(r) > 0 {
+			next = string(r[:len(r)-1])
+		}
+	case "ctrl+u":
+		next = ""
+	case " ", "space":
+		next = value + " "
+	case "tab", "shift+tab", "up", "down", "left", "right", "home", "end", "esc":
+		// Navigation keys are not text; leave the buffer untouched.
+		return a.model, nil, true
+	default:
+		if r := []rune(m.String()); len(r) == 1 {
+			next = value + string(r)
+		} else {
+			return a.model, nil, true
+		}
+	}
+
+	if next == value {
+		return a.model, nil, true
+	}
+	a.renderer.setArea(el.ID, next)
+
+	if el.OnChange != nil {
+		newModel, cmd := a.model.Update(el.OnChange(next))
+		return newModel, wuiCmdToTea(cmd), true
+	}
+	// No callback — emit a generic InputMsg so the app can still react.
+	newModel, cmd := a.model.Update(InputMsg{ID: el.ID, Value: next})
+	return newModel, wuiCmdToTea(cmd), true
+}
+
 // submitForm collects the form's current input values and produces the
 // form's OnSubmit Msg, or nil when there is no form or no handler.
 func (a *teaAdapter) submitForm(form *FormEl) Msg {
@@ -245,8 +364,8 @@ func (a *teaAdapter) View() string {
 	a.focus.SetIDs(focusableIDs(collectFocusables(a.model.View())))
 	a.renderer.FocusedID = a.focus.FocusedID()
 	view := a.renderer.Render(a.model.View())
-	if a.serveURL != "" {
-		view = a.withStatusBar(view)
+	if bar := a.statusBar(); bar != "" {
+		view = a.withStatusBar(view, bar)
 	}
 	// Scan strips the zero-width zone markers and records each zone's
 	// on-screen rectangle for mouse hit-testing. It must run on the
@@ -254,20 +373,29 @@ func (a *teaAdapter) View() string {
 	return a.zones.Scan(view)
 }
 
-// withStatusBar pins a one-line bar to the bottom of the screen
-// linking to the web rendering of the app. If the model implements
-// Pather, the link targets the equivalent path via the URL hash.
-func (a *teaAdapter) withStatusBar(view string) string {
-	url := a.serveURL
-	if p, ok := a.model.(Pather); ok {
-		if path := p.Path(); path != "" && path != "/" {
-			url += "#" + path
-		}
+// statusBar renders the one-line status strip, or "" when there is
+// nothing to show. Content comes from the app's StatusFunc when set,
+// else wui's default (web link plus key map help).
+func (a *teaAdapter) statusBar() string {
+	if a.program == nil || a.program.cfg.noStatusBar {
+		return ""
 	}
-	bar := lipgloss.NewStyle().
-		Reverse(true).
-		Width(a.renderer.Width).
-		Render(" web ⇒ " + url)
+	a.syncProgramModel()
+	s := a.program.buildStatus()
+	if s.Hidden || s.Empty() {
+		return ""
+	}
+	line := plainStatusLine(s, a.renderer.Width)
+	style := styleToLipgloss(s.Style).Width(a.renderer.Width)
+	if s.Style == (Style{}) {
+		style = lipgloss.NewStyle().Reverse(true).Width(a.renderer.Width)
+	}
+	return style.Render(line)
+}
+
+// withStatusBar pins the bar to the bottom row of the screen, clipping
+// and padding the body so the bar always sits on the last line.
+func (a *teaAdapter) withStatusBar(view, bar string) string {
 	body := lipgloss.NewStyle().MaxHeight(a.renderer.Height - 1).Render(view)
 	if pad := a.renderer.Height - 1 - lipgloss.Height(body); pad > 0 {
 		body += strings.Repeat("\n", pad)

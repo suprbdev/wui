@@ -52,6 +52,13 @@ By default the WASM build also injects a small terminal-look stylesheet (monospa
 | `Scroll` | `<div style="overflow:auto">` | native scroll |
 | `Link` | `<a href="…">` | right-click, open-in-new-tab, history |
 | `Table` | `<table><thead><tbody>…` | — |
+| `TextArea` | `<textarea>` | native caret, multi-line editing |
+| `Select` | `<select><option>` | native dropdown, keyboard picking |
+| `Progress` | `<progress>` | native semantics, screen-reader value |
+| `Spinner` | `<span>` | — |
+| `Divider` | `<hr>` / labelled `<div>` | — |
+| `Spacer` / `Flex` | `<span style="flex:…">` | — |
+| `Empty` | *(nothing)* | — |
 
 ---
 
@@ -80,7 +87,7 @@ make serve-NAME      # build + serve example NAME in the browser (auto port)
 make clean           # remove built WASM binaries
 ```
 
-`NAME` is any of the examples: `counter`, `form`, `todo`, `timer`. Both serving targets auto-pick the first free port in 8765–8864 (loopback only); pin one with `make serve-counter PORT=9000` (binds all interfaces).
+`NAME` is any of the examples: `counter`, `form`, `todo`, `timer`, `dashboard`. Both serving targets auto-pick the first free port in 8765–8864 (loopback only); pin one with `make serve-counter PORT=9000` (binds all interfaces).
 
 ---
 
@@ -393,6 +400,191 @@ wui.Table(
 
 **TUI**: lipgloss table with rounded borders. **HTML**: `<table><thead><tbody>`.
 
+### TextArea
+
+```go
+wui.TextArea("notes",
+    wui.WithAreaValue(m.notes),
+    wui.WithAreaPlaceholder("what changed?"),
+    wui.WithAreaRows(4),
+    wui.WithAreaOnChange(func(v string) wui.Msg { return notesMsg{v} }),
+)
+```
+
+Multi-line input. Enter inserts a newline rather than submitting (matching `<textarea>`), so a form containing one is submitted from its submit button. Like `Input`, in-progress typing survives re-renders and is only overwritten when the app changes the value itself.
+
+### Select
+
+```go
+wui.Select("env",
+    []wui.SelectOption{
+        wui.Opt("dev", "Development"),
+        wui.Opt("prd", "Production"),
+    },
+    m.env,
+    func(v string) wui.Msg { return envMsg{v} },
+)
+```
+
+**HTML**: a native `<select>`. **TUI**: a focusable `< Development >` field that cycles with ←/→ (or Space/Enter). `wui.Options("a", "b")` builds options whose labels are their values.
+
+### Progress and Spinner
+
+```go
+wui.Progress(0.42, wui.WithProgressWidth(30), wui.WithProgressLabel())
+wui.Spinner(m.frame, wui.WithSpinnerLabel("deploying"))
+```
+
+`Progress` clamps to 0–1. `Spinner` is deliberately stateless — the app owns the animation clock, so both renderers stay pure and the two platforms animate identically:
+
+```go
+case tickMsg:
+    m.frame++
+    return m, wui.Tick(100*time.Millisecond, func() wui.Msg { return tickMsg{} })
+```
+
+### Divider, Spacer, and Empty
+
+```go
+wui.Divider("Section")              // ── Section ──────  /  labelled <hr>
+wui.Spacer(2)                       // 2 cells (Row) or 2 lines (Column)
+wui.Flex()                          // stretches, pushing siblings apart
+wui.Empty()                         // renders nothing
+```
+
+`Flex` is the idiom for pinning a child to the far end of a row:
+
+```go
+wui.BoxStyled(wui.Row, 0, wui.NewStyle().W(60),
+    wui.Text("Deploy dashboard"),
+    wui.Flex(),
+    wui.Text(status),   // hard right
+)
+```
+
+### Conditionals and lists
+
+Views stay single expressions instead of being assembled imperatively:
+
+```go
+wui.If(m.err != "", wui.Text(m.err))            // or Empty()
+wui.IfElse(m.loading, spinner, results)
+wui.When(m.open, func() wui.Element { … })      // build called only if true
+
+wui.List(false, wui.Map(m.items, func(i int, s string) wui.Element {
+    return wui.Text(s)
+})...)
+```
+
+`Group`, `HStack`, `VStack`, and `Center` cover the common layout shorthands.
+
+---
+
+## Keyboard shortcuts
+
+Bindings are declared once and drive three things: dispatch in `Update`, generated help text, and the status bar's hints — so help can never drift from what the keys actually do.
+
+```go
+var (
+    keyRun  = wui.NewBinding("run",  wui.Keys("r"),          wui.Help("r", "run job"))
+    keyQuit = wui.NewBinding("quit", wui.Keys("q", "ctrl+c"), wui.Help("q", "quit"))
+)
+
+func (m model) keyMap() wui.KeyMap {
+    return wui.NewKeyMap(
+        // Disabled bindings match nothing and vanish from help.
+        keyRun.SetEnabled(!m.running),
+        keyQuit,
+    )
+}
+
+func (m model) Update(msg wui.Msg) (wui.Model, wui.Cmd) {
+    switch v := msg.(type) {
+    case wui.KeyMsg:
+        name, ok := m.keyMap().Match(v)
+        if !ok {
+            return m, nil
+        }
+        switch name {
+        case "run":
+            return m, startJob()
+        case "quit":
+            return m, wui.Quit()
+        }
+    }
+    return m, nil
+}
+```
+
+Help renders from the same map:
+
+```go
+m.keyMap().ShortHelp()          // "r run job • q quit"
+m.keyMap().HelpView(wui.Column) // an Element, one row per binding
+```
+
+Register the map with `wui.WithKeyMap(km)` and the status bar shows the shortcuts automatically. wui never dispatches bindings for you — `Update` stays the single place state changes.
+
+For table-driven dispatch, pair bindings with actions instead:
+
+```go
+handlers := []wui.Handler{
+    wui.Bind(keyRun,  func() wui.Msg { return startMsg{} }),
+    wui.Bind(keyQuit, func() wui.Msg { return wui.QuitMsg{} }),
+}
+if out, ok := wui.Dispatch(v, handlers...); ok {
+    return m, wui.Send(out)
+}
+```
+
+---
+
+## Status line
+
+Both platforms draw a one-line status strip: the bottom row in the TUI, a fixed bottom strip in the browser.
+
+By default it shows the web URL (when `WithWebServer` is active) and the key map's short help. Supply your own with `WithStatus`:
+
+```go
+wui.NewProgram(m,
+    wui.WithKeyMap(m.keyMap()),
+    wui.WithStatus(func(cur wui.Model) wui.Status {
+        d := cur.(model)
+        return wui.NewStatus().
+            Left("env:" + d.env).
+            Right(d.keyMap().ShortHelp())
+    }),
+)
+```
+
+Left- and right-aligned segments are pushed apart; when the terminal is too narrow for both, the right side is dropped before the left is truncated. The web link is **prepended** to whatever you return, so adding your own segments never costs you the link to your own web build.
+
+Return `wui.NewStatus().Hide()` to suppress the bar for a frame, or pass `wui.WithoutStatusBar()` to turn it off entirely.
+
+---
+
+## Platform-conditional content
+
+Sometimes the same idea needs different wording — the TUI has a focus ring, the browser has clicks. `Current()`, `IsTUI()`, and `IsWeb()` are build-time constants, so branches cost nothing at runtime.
+
+```go
+// Different wording, same instruction:
+wui.Text(wui.PlatformText("press q to quit", "close this tab to quit"))
+
+// Different elements:
+wui.OnPlatform(
+    wui.Text("Tab moves focus • Enter activates"),
+    wui.Text("Click anything, or Tab through the page"),
+)
+
+// Only on one platform:
+wui.TUIOnly(wui.Text("Ctrl+C also works"))
+wui.WebOnly(wui.Link("Docs", "/docs"))
+
+// Any value, not just Elements:
+width := wui.PlatformValue(80, 1200)
+```
+
 ---
 
 ## Styling
@@ -405,13 +597,33 @@ type Style struct {
     Bold        bool
     Italic      bool
     Underline   bool
+    Faint       bool
+    Strike      bool
     Padding     [4]int   // top, right, bottom, left — cells
     Margin      [4]int   // top, right, bottom, left — cells
     Width       int      // 0 = auto — cells
     Height      int      // 0 = auto — cells
     Border      bool
     BorderColor Color
+    Align       Align    // text alignment within Width
 }
+```
+
+Struct literals get verbose fast, so `Style` also composes. Every method returns a copy:
+
+```go
+wui.NewStyle().SetBold(true).Fg("6").Pad(1, 2)   // CSS-style shorthand
+wui.NewStyle().W(40).Aligned(wui.AlignCenter)
+wui.NewStyle().Bordered("#3a3d46")
+```
+
+`Pad` and `Mar` take 1–4 values with CSS semantics (all / vertical-horizontal / top-horizontal-bottom / top-right-bottom-left).
+
+`Merge` layers a variant over a base — useful for theme-ish reuse:
+
+```go
+base   := wui.NewStyle().Pad(0, 1)
+danger := base.Merge(wui.Style{FG: "9", Bold: true})
 ```
 
 **Color values**:
@@ -430,11 +642,12 @@ type Style struct {
 | `Tab` | Focus next focusable element |
 | `Shift+Tab` | Focus previous focusable element |
 | `Enter` / `Space` | Activate focused button, link, or checkbox; Enter submits a focused input (its `OnSubmit`, else the enclosing form) |
+| `←` / `→` | Cycle a focused `Select` through its options (also `↑`/`↓`) |
 | `Ctrl+C` | Quit (intercepted by wui, not forwarded to `Update`) |
 
 Mouse clicks are also wired in the TUI: clicking a button, link, checkbox, or input activates it and moves keyboard focus to it, like the browser.
 
-Focusable elements are collected in tree order: text inputs, checkboxes, buttons, and links. Button focus keys derive from `WithID` when set, else from the label — give repeated buttons IDs.
+Focusable elements are collected in tree order: text inputs, text areas, selects, checkboxes, buttons, and links. Button focus keys derive from `WithID` when set, else from the label — give repeated buttons IDs.
 
 Your `Update` receives `wui.KeyMsg` for any key that isn't consumed by focus management or input editing — in the TUI and in the browser alike (WASM builds listen on `document` and skip keys aimed at an editable element; alt/meta chords and unmapped named keys stay with the browser, and space, backspace, `'`, `/`, and tab have their page defaults suppressed so they behave like the TUI). Use it for global shortcuts:
 
@@ -450,29 +663,51 @@ case wui.KeyMsg:
 ## Commands (async work)
 
 ```go
-// A Cmd that fires after a 1s delay:
-func tick() wui.Cmd {
-    return func() wui.Msg {
-        time.Sleep(time.Second)
-        return tickMsg{}
-    }
-}
-
 func (m model) Init() wui.Cmd {
-    return tick()
+    return wui.Tick(time.Second, func() wui.Msg { return tickMsg{} })
 }
 
 func (m model) Update(msg wui.Msg) (wui.Model, wui.Cmd) {
     switch msg.(type) {
     case tickMsg:
         m.elapsed++
-        return m, tick() // reschedule
+        // Reschedule.
+        return m, wui.Tick(time.Second, func() wui.Msg { return tickMsg{} })
     }
     return m, nil
 }
 ```
 
 Each `Cmd` runs in its own goroutine. The returned `Msg` is dispatched back through `Update` on the main loop.
+
+| Helper | Purpose |
+|---|---|
+| `Tick(d, build)` | deliver a Msg once, after `d` elapses |
+| `Every(d, build)` | same, but aligned to the wall clock so repeated ticks don't drift |
+| `Batch(cmds…)` | run cmds concurrently; every resulting Msg is delivered |
+| `Sequence(cmds…)` | run cmds in order, when a later one depends on an earlier |
+| `Send(msg)` | wrap a value you already have as a Cmd |
+| `Do(f)` | run `f` in the background (the plain-function form) |
+| `Quit()` | end the program — restores the terminal properly, unlike `os.Exit` |
+
+Use `Every` rather than `Tick` for anything displaying a real clock: `Tick` drifts by however long `Update` takes, `Every` re-aligns each period.
+
+`Batch` and `Sequence` deliver their results as a `BatchMsg`, which the runtime unpacks and feeds through `Update` one Msg at a time — so `Update` never has to know a batch happened, and batches nest safely.
+
+---
+
+## Program options
+
+| Option | Effect |
+|---|---|
+| `WithWebServer(addr, dir)` | Serve a WASM build of the same app while the TUI runs, and link to it from the status bar. No effect in WASM builds, so it is safe to pass unconditionally |
+| `WithKeyMap(km)` | Register the app's key map so the status bar shows its shortcuts; also readable via `Program.KeyMap()` |
+| `WithStatus(f)` | Supply the status line content (see [Status line](#status-line)) |
+| `WithoutStatusBar()` | Suppress the status line on both platforms |
+| `WithTitle(s)` | Set `document.title` (WASM) / the terminal window title (TUI) |
+| `WithoutBaseCSS()` | Skip wui's default stylesheet in WASM builds |
+| `WithoutAltScreen()` | Run the TUI inline so the final frame stays in scrollback after exit |
+| `WithoutMouse()` | Disable TUI mouse tracking, leaving click and text selection to the terminal |
 
 ---
 
@@ -605,10 +840,16 @@ wui/
 ├── render_tui.go     //go:build !js — element tree → lipgloss string
 ├── render_wasm.go    //go:build js  — element tree → DOM nodes
 ├── focus_tui.go      //go:build !js — Tab ring (index-based)
-└── focus_wasm.go     //go:build js  — Tab ring (delegates to browser)
+├── focus_wasm.go     //go:build js  — Tab ring (delegates to browser)
+├── key.go            Binding / KeyMap / help generation (shared)
+├── cmd.go            Cmd helpers: Batch, Sequence, Tick, Every, Quit
+├── status.go         Status line model + shared line layout
+├── platform.go       Platform detection + conditional helpers (shared)
+├── platform_tui.go   //go:build !js — currentPlatform = PlatformTUI
+└── platform_wasm.go  //go:build js  — currentPlatform = PlatformWeb
 ```
 
-The `element.go`, `style.go`, `msg.go`, and `program.go` files have **no build tags and no platform dependencies** — they are the shared contract between your app and both renderers.
+The `element.go`, `style.go`, `msg.go`, `program.go`, `key.go`, `cmd.go`, `status.go`, and `platform.go` files have **no build tags and no platform dependencies** — they are the shared contract between your app and both renderers.
 
 ### Re-render strategy
 
@@ -649,6 +890,10 @@ TUI interaction:
 
 Add items via input + submit button (or Enter), remove items with per-item buttons, scrollable list, programmatic input clearing after submit.
 
+### Dashboard (`example/dashboard/`)
+
+Exercises the framework features rather than a domain: declarative key bindings with generated help (including bindings that disable themselves mid-run), a custom status line, platform-conditional wording, and the layout/feedback elements — `Divider`, `Flex`, `Progress`, `Spinner`, `Select`, `TextArea`.
+
 ### Timer (`example/timer/`)
 
 A stopwatch: Cmd-driven self-rescheduling ticks, start/stop/reset, bordered display.
@@ -672,7 +917,8 @@ The WASM binary includes none of the charmbracelet packages. The TUI binary incl
 
 - **No VDOM diffing** — HTML renderer does a full tree replace on each update. Works well for most apps; large frequently-updating trees may flicker.
 - **Button focus keys derive from labels by default** — two buttons with the same label and no `WithID` in one view share TUI focus; give repeated buttons IDs.
-- **No theme system** — style is applied per-element inline; the WASM base stylesheet (see `WithoutBaseCSS`) is the only global styling hook.
+- **No theme system** — style is applied per-element inline (`Style.Merge` helps compose variants); the WASM base stylesheet (see `WithoutBaseCSS`) is the only global styling hook.
+- **TextArea editing is basic in the TUI** — typing, Enter, and Backspace append and delete at the end of the buffer; there is no cursor movement within the text. The browser build uses a native `<textarea>` with full editing.
 - **ANSI color fidelity** — ANSI indices 0–15 map to fixed hex values in HTML; exact colours depend on the terminal's colour scheme in TUI.
 
 ---
