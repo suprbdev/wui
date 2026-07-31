@@ -643,7 +643,10 @@ danger := base.Merge(wui.Style{FG: "9", Bold: true})
 | `Shift+Tab` | Focus previous focusable element |
 | `Enter` / `Space` | Activate focused button, link, or checkbox; Enter submits a focused input (its `OnSubmit`, else the enclosing form) |
 | `←` / `→` | Cycle a focused `Select` through its options (also `↑`/`↓`) |
+| `Esc` | Blur the focused element; the key is also forwarded to `Update` |
 | `Ctrl+C` | Quit (intercepted by wui, not forwarded to `Update`) |
+
+A focused element only consumes the keys it actually uses (text editing for inputs, Enter/Space for buttons and checkboxes, arrows for selects); everything else falls through to `Update`, so app-level shortcuts keep working while something is focused. Esc always blurs first — an input can never trap the keyboard.
 
 Mouse clicks are also wired in the TUI: clicking a button, link, checkbox, or input activates it and moves keyboard focus to it, like the browser.
 

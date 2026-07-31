@@ -53,6 +53,12 @@ func (m *tuiFocusManager) Focus(id string) {
 	}
 }
 
+// Blur clears focus entirely; the next Next() starts from the first
+// element again.
+func (m *tuiFocusManager) Blur() {
+	m.cursor = -1
+}
+
 func (m *tuiFocusManager) FocusedID() string {
 	if len(m.ids) == 0 || m.cursor < 0 {
 		return ""

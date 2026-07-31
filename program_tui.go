@@ -170,6 +170,17 @@ func (a *teaAdapter) handleKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	focusedID := a.focus.FocusedID()
+
+	// Esc always escapes the focused element: blur it, then let the app
+	// see the key too. Without this an input (which consumes every
+	// printable key as text) would trap the keyboard with no way back to
+	// app-level shortcuts.
+	if key == "esc" && focusedID != "" {
+		a.focus.Blur()
+		a.renderer.FocusedID = ""
+		return a, a.apply(KeyMsg{Key: key, Rune: firstRune(key)})
+	}
+
 	if focusedID != "" {
 		if newModel, cmd, handled := a.routeKeyToFocused(focusedID, focusables, m); handled {
 			a.model = newModel
@@ -237,7 +248,8 @@ func (a *teaAdapter) routeKeyToFocused(focusedID string, focusables []focusable,
 	if target.Cycle != nil {
 		// A Select: left/right (and up/down) step through the options,
 		// Enter and Space advance — the terminal analogue of opening a
-		// dropdown and picking the next entry.
+		// dropdown and picking the next entry. Keys a Select has no use
+		// for fall through to the app's Update.
 		delta := 0
 		switch m.String() {
 		case "left", "up":
@@ -246,7 +258,7 @@ func (a *teaAdapter) routeKeyToFocused(focusedID string, focusables []focusable,
 			delta = 1
 		}
 		if delta == 0 {
-			return a.model, nil, true
+			return a.model, nil, false
 		}
 		newModel, cmd := a.model.Update(target.Cycle(delta))
 		return newModel, wuiCmdToTea(cmd), true
@@ -254,7 +266,8 @@ func (a *teaAdapter) routeKeyToFocused(focusedID string, focusables []focusable,
 
 	if !target.IsInput {
 		// Enter or Space activates, matching native browser buttons
-		// and checkboxes.
+		// and checkboxes. Every other key falls through to the app's
+		// Update — a focused button must not trap the keyboard.
 		if key := m.String(); key == "enter" || key == " " || key == "space" {
 			if target.Activate != nil {
 				newModel, cmd := a.model.Update(target.Activate())
@@ -264,8 +277,9 @@ func (a *teaAdapter) routeKeyToFocused(focusedID string, focusables []focusable,
 				newModel, cmd := a.model.Update(msg)
 				return newModel, wuiCmdToTea(cmd), true
 			}
+			return a.model, nil, true
 		}
-		return a.model, nil, true
+		return a.model, nil, false
 	}
 
 	if area := findAreaByID(a.model.View(), focusedID); area != nil {
@@ -326,8 +340,9 @@ func (a *teaAdapter) routeKeyToArea(el TextAreaEl, m tea.KeyMsg) (Model, tea.Cmd
 		next = ""
 	case " ", "space":
 		next = value + " "
-	case "tab", "shift+tab", "up", "down", "left", "right", "home", "end", "esc":
+	case "tab", "shift+tab", "up", "down", "left", "right", "home", "end":
 		// Navigation keys are not text; leave the buffer untouched.
+		// (Esc never reaches here — handleKey blurs on esc first.)
 		return a.model, nil, true
 	default:
 		if r := []rune(m.String()); len(r) == 1 {
