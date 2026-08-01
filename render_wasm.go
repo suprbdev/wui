@@ -597,6 +597,12 @@ func styleToCSS(s Style) string {
 	if s.MinWidth > 0 {
 		parts = append(parts, fmt.Sprintf("min-width:%dch", s.MinWidth))
 	}
+	if s.MaxWidth > 0 {
+		parts = append(parts, fmt.Sprintf("max-width:%dch;box-sizing:border-box", s.MaxWidth))
+	}
+	if s.MaxHeight > 0 {
+		parts = append(parts, fmt.Sprintf("max-height:%dem;max-height:%dlh", s.MaxHeight, s.MaxHeight))
+	}
 	if s.Padding != [4]int{} {
 		parts = append(parts, fmt.Sprintf("padding:%dem %dch %dem %dch",
 			s.Padding[0], s.Padding[1], s.Padding[2], s.Padding[3]))
@@ -608,6 +614,17 @@ func styleToCSS(s Style) string {
 			s.Margin[0], s.Margin[1], s.Margin[2], s.Margin[3]))
 		parts = append(parts, fmt.Sprintf("margin:%dlh %dch %dlh %dch",
 			s.Margin[0], s.Margin[1], s.Margin[2], s.Margin[3]))
+	}
+	// Auto margins place a capped block in the space it did not use.
+	// They come after the margin shorthand so an explicit Margin sets
+	// the vertical gaps without overriding the horizontal placement.
+	if s.MaxWidth > 0 {
+		switch s.PlaceX {
+		case AlignCenter:
+			parts = append(parts, "margin-left:auto;margin-right:auto")
+		case AlignEnd:
+			parts = append(parts, "margin-left:auto;margin-right:0")
+		}
 	}
 	if s.Border {
 		col := "currentColor"

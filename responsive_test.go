@@ -257,3 +257,96 @@ func TestColumnDoesNotClipWhenItFits(t *testing.T) {
 		}
 	}
 }
+
+// MaxWidth stops a Fill layout from stretching across a very wide
+// terminal, and PlaceX puts the capped block where it belongs.
+func TestConstrainCapsAndCenters(t *testing.T) {
+	body := BoxStyled(Column, 0, NewStyle().W(Fill).Bordered("6"), Text("content"))
+
+	for _, term := range []int{300, 200, 120} {
+		out := strings.TrimRight(RenderTUISized(Constrain(100, body), term, 10), "\n")
+		line := strings.Split(out, "\n")[0]
+
+		// Count runes, not bytes: the box-drawing border is multi-byte.
+		lead := len([]rune(line)) - len([]rune(strings.TrimLeft(line, " ")))
+		width := len([]rune(strings.TrimSpace(line)))
+
+		if width > 100 {
+			t.Errorf("at %d cols the block is %d wide, want at most 100", term, width)
+		}
+		// Centered: the left gap should be about half the slack.
+		wantLead := (term - width) / 2
+		if diff := lead - wantLead; diff < -1 || diff > 1 {
+			t.Errorf("at %d cols lead=%d, want ~%d (block %d wide)", term, lead, wantLead, width)
+		}
+	}
+}
+
+// Below the cap Constrain must change nothing.
+func TestConstrainNoOpWhenNarrower(t *testing.T) {
+	body := BoxStyled(Column, 0, NewStyle().W(Fill), Text("content"))
+	plain := RenderTUISized(body, 60, 10)
+	capped := RenderTUISized(Constrain(100, body), 60, 10)
+	if plain != capped {
+		t.Fatalf("Constrain altered a layout narrower than the cap:\n%q\n%q", plain, capped)
+	}
+}
+
+// Children of a capped box must lay out against the cap, not the
+// terminal — otherwise panes still drift apart inside the block.
+func TestConstrainCapsChildWidth(t *testing.T) {
+	inner := Responsive(At(0, Text("narrow")), At(150, Text("wide")))
+	out := RenderTUISized(Constrain(100, inner), 300, 10)
+	if !strings.Contains(out, "narrow") {
+		t.Errorf("child saw the terminal width, not the 100-cell cap:\n%s", out)
+	}
+	if strings.Contains(out, "wide") {
+		t.Errorf("capped child rendered the wide variant:\n%s", out)
+	}
+}
+
+// A snug Sidebar keeps its panes adjacent instead of letting the main
+// pane push them to opposite edges of a wide terminal.
+func TestSidebarSnugKeepsPanesTogether(t *testing.T) {
+	mk := func(snug bool) Element {
+		opts := []func(*SidebarOpts){SidebarRight(), SidebarWidth(20), SidebarMinMain(20)}
+		if snug {
+			opts = append(opts, SidebarSnug())
+		}
+		return Sidebar(Card("S", Text("side")), Card("M", Text("main")), opts...)
+	}
+
+	gapOf := func(el Element) int {
+		line := strings.Split(RenderTUISized(el, 200, 10), "\n")[0]
+		// Widest run of spaces between the two card borders.
+		worst := 0
+		for _, run := range strings.Split(strings.TrimSpace(line), "╮") {
+			n := len(run) - len(strings.TrimLeft(run, " "))
+			if n > worst {
+				worst = n
+			}
+		}
+		return worst
+	}
+
+	stretched, snug := gapOf(mk(false)), gapOf(mk(true))
+	if snug >= stretched {
+		t.Fatalf("snug gap %d is not smaller than stretched gap %d", snug, stretched)
+	}
+	if snug > 4 {
+		t.Errorf("snug panes are still %d cells apart", snug)
+	}
+}
+
+// MaxHeight is the vertical counterpart and must not push chrome away.
+func TestMaxHeightCaps(t *testing.T) {
+	tall := make([]Element, 30)
+	for i := range tall {
+		tall[i] = Text("line")
+	}
+	el := BoxStyled(Column, 0, NewStyle().H(Fill).MaxH(10), tall...)
+	out := strings.TrimRight(RenderTUISized(el, 40, 40), "\n")
+	if got := len(strings.Split(out, "\n")); got > 10 {
+		t.Fatalf("MaxHeight 10 rendered %d rows", got)
+	}
+}

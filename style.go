@@ -43,6 +43,27 @@ type Style struct {
 	// the smallest acceptable size; in a wrapping Box it is the
 	// threshold below which the row collapses to a column.
 	MinWidth int
+
+	// MaxWidth caps the element's width in cells, so a Fill layout
+	// stops growing once it reaches its intended size instead of
+	// stretching across a very wide terminal. It also caps the width
+	// children see, so everything inside lays out against the cap
+	// rather than the screen. 0 = uncapped.
+	//
+	// Pair it with Align to place the capped block in the leftover
+	// space; Constrain is the ready-made centered version.
+	MaxWidth int
+
+	// MaxHeight caps the element's height in rows: the vertical
+	// counterpart of MaxWidth. 0 = uncapped.
+	MaxHeight int
+
+	// PlaceX positions a MaxWidth-capped element within the space it
+	// was given but did not use. It is distinct from Align, which
+	// positions content *inside* the element: a block can be centered
+	// on screen while its own text stays left-aligned. Ignored without
+	// MaxWidth. AlignStart (the default) keeps the block flush left.
+	PlaceX Align
 }
 
 // NewStyle returns the zero Style, as the head of a builder chain.
@@ -103,6 +124,17 @@ func (s Style) Grown(n int) Style { s.Grow = n; return s }
 // MinW returns a copy with the minimum width set.
 func (s Style) MinW(n int) Style { s.MinWidth = n; return s }
 
+// MaxW returns a copy with the maximum width set: the element stops
+// growing at n cells however wide the terminal is.
+func (s Style) MaxW(n int) Style { s.MaxWidth = n; return s }
+
+// MaxH returns a copy with the maximum height set.
+func (s Style) MaxH(n int) Style { s.MaxHeight = n; return s }
+
+// PlacedX returns a copy with the placement of a MaxWidth-capped
+// element within its leftover space set.
+func (s Style) PlacedX(a Align) Style { s.PlaceX = a; return s }
+
 // Bordered returns a copy with a border in the given color. Pass "" to
 // use the current foreground color.
 func (s Style) Bordered(c Color) Style {
@@ -160,6 +192,15 @@ func (s Style) Merge(other Style) Style {
 	}
 	if other.MinWidth != 0 {
 		s.MinWidth = other.MinWidth
+	}
+	if other.MaxWidth != 0 {
+		s.MaxWidth = other.MaxWidth
+	}
+	if other.MaxHeight != 0 {
+		s.MaxHeight = other.MaxHeight
+	}
+	if other.PlaceX != AlignStart {
+		s.PlaceX = other.PlaceX
 	}
 	return s
 }

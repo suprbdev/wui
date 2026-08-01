@@ -38,6 +38,49 @@ func Centered(child Element) Element {
 	}
 }
 
+// Constrain caps content at an intended width and centers it in
+// whatever space is left over. It is the fix for a layout that looks
+// right at 100 columns and absurd at 400: panes stay together instead
+// of drifting to opposite edges of the screen.
+//
+//	wui.AppShell(header, wui.Constrain(120, body), footer)
+//
+// Children inside see the capped width, so Sidebar, Split and
+// Responsive all lay out against the intended size rather than the
+// terminal. Below the cap it is a no-op, so narrow terminals are
+// unaffected.
+func Constrain(maxWidth int, children ...Element) Element {
+	return BoxEl{
+		Direction: Column,
+		// Center the content within the capped block as well as the
+		// block within the screen: content narrower than the cap would
+		// otherwise sit against the block's left edge, which on a very
+		// wide terminal still reads as off-centre.
+		Align:    AlignCenter,
+		Children: children,
+		Style: Style{
+			Width:    Fill,
+			MaxWidth: maxWidth,
+			PlaceX:   AlignCenter,
+		},
+	}
+}
+
+// ConstrainBox is Constrain with the placement and layout axis spelled
+// out, for the cases where the content should hug an edge or run as a
+// Row rather than being a centered Column.
+func ConstrainBox(maxWidth int, dir Direction, place Align, children ...Element) Element {
+	return BoxEl{
+		Direction: dir,
+		Children:  children,
+		Style: Style{
+			Width:    Fill,
+			MaxWidth: maxWidth,
+			PlaceX:   place,
+		},
+	}
+}
+
 // CenteredX centers children horizontally across the full width
 // available, without claiming any vertical space. Unlike Centered it is
 // safe inside an AppShell body: Centered fills the terminal height and
@@ -84,6 +127,12 @@ type SidebarOpts struct {
 	MinMain int  // main pane width below which the layout collapses; default 40
 	Gap     int  // cells between sidebar and main; default 2
 	Right   bool // place the sidebar after the main pane
+
+	// Snug keeps the main pane at its natural width instead of letting
+	// it absorb the leftover space. Without it a wide terminal pushes
+	// the two panes to opposite edges with a gulf between them; with
+	// it they stay together and the slack falls outside the pair.
+	Snug bool
 }
 
 // Sidebar places side at fixed width next to a main pane that grows to
@@ -102,10 +151,16 @@ func Sidebar(side, main Element, opts ...func(*SidebarOpts)) Element {
 		Children:  []Element{orEmpty(side)},
 		Style:     Style{Width: o.Width},
 	}
+	mainStyle := Style{Grow: 1, MinWidth: o.MinMain}
+	if o.Snug {
+		// No Grow: the pane takes only what it needs. MinWidth stays so
+		// the collapse-to-stack threshold is unchanged.
+		mainStyle = Style{MinWidth: o.MinMain}
+	}
 	mainBox := BoxEl{
 		Direction: Column,
 		Children:  []Element{orEmpty(main)},
-		Style:     Style{Grow: 1, MinWidth: o.MinMain},
+		Style:     mainStyle,
 	}
 
 	children := []Element{sideBox, mainBox}
@@ -140,6 +195,12 @@ func SidebarGap(n int) func(*SidebarOpts) {
 // SidebarRight places the sidebar on the right of the main pane.
 func SidebarRight() func(*SidebarOpts) {
 	return func(o *SidebarOpts) { o.Right = true }
+}
+
+// SidebarSnug keeps the panes side by side at their natural widths
+// rather than stretching the main pane across the whole terminal.
+func SidebarSnug() func(*SidebarOpts) {
+	return func(o *SidebarOpts) { o.Snug = true }
 }
 
 // Split lays panes side by side, each taking an equal share of the

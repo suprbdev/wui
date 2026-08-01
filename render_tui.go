@@ -575,6 +575,21 @@ func (r *tuiRenderer) resolveHeight(h int) int {
 func (r *tuiRenderer) renderBox(e BoxEl) string {
 	width := r.resolveWidth(e.Style.Width)
 	height := r.resolveHeight(e.Style.Height)
+
+	// MaxWidth/MaxHeight cap a Fill (or explicitly sized) box at its
+	// intended size. The cap applies before anything else so children
+	// lay out against it rather than the full terminal — otherwise a
+	// wide screen would spread panes apart inside a capped shell.
+	outerW := width
+	if e.Style.MaxWidth > 0 {
+		if width <= 0 || width > e.Style.MaxWidth {
+			width = min(orElse(width, r.availWidth()), e.Style.MaxWidth)
+		}
+	}
+	if e.Style.MaxHeight > 0 && (height <= 0 || height > e.Style.MaxHeight) {
+		height = min(orElse(height, r.Height-r.Reserved), e.Style.MaxHeight)
+	}
+
 	innerW := width
 	if innerW > 0 {
 		innerW -= e.Style.Padding[1] + e.Style.Padding[3]
@@ -691,7 +706,35 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		}
 		style.Width, style.Height = 0, 0
 	}
-	return styleToLipgloss(style).Render(out)
+	out = styleToLipgloss(style).Render(out)
+
+	// A height cap has to trim: lipgloss pads a short box up to Height
+	// but never cuts a tall one down, so without this MaxHeight would
+	// only ever grow the box.
+	if e.Style.MaxHeight > 0 {
+		if lines := strings.Split(out, "\n"); len(lines) > e.Style.MaxHeight {
+			out = strings.Join(lines[:e.Style.MaxHeight], "\n")
+		}
+	}
+
+	// A capped box is narrower than the space it was given, so place it
+	// in the remainder. PlaceX says where, separately from Align, which
+	// positions content inside the box: a block centered on screen can
+	// still hold left-aligned text.
+	if e.Style.MaxWidth > 0 && outerW > width && e.Style.PlaceX != AlignStart {
+		out = lipgloss.PlaceHorizontal(outerW, alignToPosition(e.Style.PlaceX), out)
+	}
+	return out
+}
+
+// orElse returns v when it is positive, else fallback. Used where a
+// resolved size of 0 means "unconstrained" and a concrete number is
+// needed to compare against a cap.
+func orElse(v, fallback int) int {
+	if v > 0 {
+		return v
+	}
+	return fallback
 }
 
 // flexWeight returns the flex-grow share of a Box child: its style's
