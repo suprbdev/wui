@@ -301,6 +301,20 @@ func Children(el Element) []Element {
 			return nil
 		}
 		return []Element{v.Child}
+	case ResponsiveEl:
+		// Every variant counts as a child. Which one draws depends on
+		// the width available at render time, which Children cannot
+		// know, so lookups (Walk, Find, form value collection) see
+		// them all. Focus collection deliberately does not use this:
+		// it resolves the single visible variant instead, so hidden
+		// controls stay out of the tab ring.
+		out := make([]Element, 0, len(v.Variants))
+		for _, b := range v.Variants {
+			if b.Content != nil {
+				out = append(out, b.Content)
+			}
+		}
+		return out
 	}
 	return nil
 }

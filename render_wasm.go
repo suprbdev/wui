@@ -39,6 +39,11 @@ type wasmRenderer struct {
 	// TUI renderer's ensureInput.
 	prevValues map[string]string
 	lastSpec   map[string]string
+
+	// bpSeq numbers Responsive elements within a render so each gets
+	// unique breakpoint class names. Reset at the start of Render so
+	// the names stay stable frame to frame.
+	bpSeq int
 }
 
 func newWASMRenderer(root js.Value, dispatch func(Msg)) *wasmRenderer {
@@ -62,6 +67,7 @@ func (r *wasmRenderer) Render(el Element) {
 		f.Release()
 	}
 	r.funcs = r.funcs[:0]
+	r.bpSeq = 0
 
 	r.root.Set("innerHTML", "")
 	node := r.renderEl(el, doc)
@@ -121,6 +127,8 @@ func (r *wasmRenderer) renderEl(el Element, doc js.Value) js.Value {
 		// A zero-size, non-rendering placeholder keeps appendChild
 		// callers uniform without affecting layout.
 		return doc.Call("createDocumentFragment")
+	case ResponsiveEl:
+		return r.renderResponsive(e, doc)
 	case SpacerEl:
 		return r.renderSpacer(e, doc)
 	case DividerEl:
@@ -888,6 +896,63 @@ func statusSide(doc js.Value, items []StatusItem, sep string, right bool) js.Val
 		seg.Set("textContent", it.Text)
 		applyStyle(seg, it.Style)
 		n.Call("appendChild", seg)
+	}
+	return n
+}
+
+// renderResponsive emits every variant and lets CSS container queries
+// decide which one is visible. Doing the switching in CSS rather than
+// in Go means resizing the window reflows immediately, without a round
+// trip through the model — the browser counterpart of the TUI reading
+// its available width at render time.
+//
+// The wrapper establishes an inline-size container, so the queries
+// measure the space the element actually occupies, matching the TUI's
+// container-relative behaviour rather than the viewport.
+func (r *wasmRenderer) renderResponsive(e ResponsiveEl, doc js.Value) js.Value {
+	n := doc.Call("createElement", "div")
+	n.Set("style", "container-type:inline-size;display:contents;")
+	if len(e.Variants) == 0 {
+		return n
+	}
+
+	// Variants are sorted ascending; each is visible from its own
+	// MinWidth up to the next one, and the last stays visible above.
+	// Widths are in ch so they mean the same thing as TUI cells.
+	var css strings.Builder
+	cls := make([]string, len(e.Variants))
+	for i, v := range e.Variants {
+		cls[i] = fmt.Sprintf("wui-bp-%d-%d", r.bpSeq, i)
+		upper := 0
+		if i+1 < len(e.Variants) {
+			upper = e.Variants[i+1].MinWidth
+		}
+		// Hidden by default, revealed only inside its own band, so
+		// exactly one variant shows at any width.
+		fmt.Fprintf(&css, ".%s{display:none;}", cls[i])
+		switch {
+		case v.MinWidth <= 0 && upper > 0:
+			fmt.Fprintf(&css, "@container (max-width:%dch){.%s{display:revert;}}", upper-1, cls[i])
+		case upper > 0:
+			fmt.Fprintf(&css, "@container (min-width:%dch) and (max-width:%dch){.%s{display:revert;}}",
+				v.MinWidth, upper-1, cls[i])
+		case v.MinWidth <= 0:
+			fmt.Fprintf(&css, ".%s{display:revert;}", cls[i])
+		default:
+			fmt.Fprintf(&css, "@container (min-width:%dch){.%s{display:revert;}}", v.MinWidth, cls[i])
+		}
+	}
+	r.bpSeq++
+
+	style := doc.Call("createElement", "style")
+	style.Set("textContent", css.String())
+	n.Call("appendChild", style)
+
+	for i, v := range e.Variants {
+		wrap := doc.Call("createElement", "div")
+		wrap.Set("className", cls[i])
+		wrap.Call("appendChild", r.renderEl(v.Content, doc))
+		n.Call("appendChild", wrap)
 	}
 	return n
 }

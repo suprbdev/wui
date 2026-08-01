@@ -30,9 +30,39 @@ type tuiRenderer struct {
 	// may occupy.
 	Reserved int
 
+	// avail is the width in cells available to the element currently
+	// being rendered, narrowed as the walk descends into containers
+	// that resolve to a concrete size. Responsive elements read it to
+	// choose their variant. Zero means "not yet constrained", in
+	// which case the terminal width applies.
+	avail int
+
 	inputs map[string]*tuiInputState
 	areas  map[string]*tuiAreaState
 	zones  *zone.Manager
+}
+
+// availWidth is the width Responsive elements measure against: the
+// nearest constrained ancestor's inner width, or the terminal width at
+// the root.
+func (r *tuiRenderer) availWidth() int {
+	if r.avail > 0 {
+		return r.avail
+	}
+	return r.Width
+}
+
+// withAvail runs render with the available width set to w, restoring
+// the previous value afterwards. A non-positive w leaves it unchanged,
+// so callers can pass an unresolved size without special-casing it.
+func (r *tuiRenderer) withAvail(w int, render func() string) string {
+	if w <= 0 {
+		return render()
+	}
+	prev := r.avail
+	r.avail = w
+	defer func() { r.avail = prev }()
+	return render()
 }
 
 // tuiAreaState holds the live text of a TextArea plus the spec value it
@@ -85,8 +115,10 @@ type focusable struct {
 }
 
 // collectFocusables walks the tree and returns focus-ring entries in
-// tree order: text inputs, buttons, and links.
-func collectFocusables(el Element) []focusable {
+// tree order: text inputs, buttons, and links. width is the terminal
+// width, used to resolve which Responsive variant is on screen — only
+// visible controls join the ring.
+func collectFocusables(el Element, width int) []focusable {
 	var out []focusable
 	var walk func(Element, *FormEl)
 	walk = func(e Element, form *FormEl) {
@@ -144,6 +176,10 @@ func collectFocusables(el Element) []focusable {
 			}
 		case ScrollAreaEl:
 			walk(v.Child, form)
+		case ResponsiveEl:
+			// Only the variant that actually draws is focusable, so
+			// Tab never lands on a control hidden at this width.
+			walk(v.pick(width), form)
 		}
 	}
 	walk(el, nil)
@@ -320,6 +356,8 @@ func (r *tuiRenderer) renderEl(el Element) string {
 		return r.renderSelect(e)
 	case TextAreaEl:
 		return r.renderTextArea(e)
+	case ResponsiveEl:
+		return r.renderEl(e.pick(r.availWidth()))
 	default:
 		return ""
 	}
@@ -507,7 +545,10 @@ func (r *tuiRenderer) renderText(e TextEl) string {
 // terminal width, other negatives are treated as auto.
 func (r *tuiRenderer) resolveWidth(w int) int {
 	if w == Fill {
-		return r.Width
+		// Fill means the space this element has been given, which is
+		// the terminal width only at the root: nested inside a
+		// narrower container it must not overflow it.
+		return r.availWidth()
 	}
 	if w < 0 {
 		return 0
@@ -532,16 +573,33 @@ func (r *tuiRenderer) resolveHeight(h int) int {
 }
 
 func (r *tuiRenderer) renderBox(e BoxEl) string {
-	parts := make([]string, 0, len(e.Children))
-	for _, c := range e.Children {
-		parts = append(parts, r.renderEl(c))
-	}
-
 	width := r.resolveWidth(e.Style.Width)
 	height := r.resolveHeight(e.Style.Height)
 	innerW := width
 	if innerW > 0 {
 		innerW -= e.Style.Padding[1] + e.Style.Padding[3]
+	}
+
+	// Children see the width this Box makes available to them: the
+	// inner width for a Column, and for a Row an equal share of it,
+	// since the children have not been measured yet. A Row child that
+	// asks to Fill still gets the whole inner width — it is claiming
+	// the row, not a share of it.
+	childAvail := innerW
+	if childAvail <= 0 {
+		childAvail = r.availWidth() - e.Style.Padding[1] - e.Style.Padding[3]
+	}
+	shareAvail := childAvail
+	if shareAvail > 0 && e.Direction == Row && len(e.Children) > 1 {
+		shareAvail = (shareAvail - e.Gap*(len(e.Children)-1)) / len(e.Children)
+	}
+	parts := make([]string, 0, len(e.Children))
+	for _, c := range e.Children {
+		w := shareAvail
+		if s, ok := styleOf(c); ok && s.Width == Fill {
+			w = childAvail
+		}
+		parts = append(parts, r.withAvail(w, func() string { return r.renderEl(c) }))
 	}
 	innerH := height
 	if innerH > 0 {
@@ -562,11 +620,13 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 	}
 
 	if dir == Row {
-		// An unsized Row distributes against the terminal width, so
-		// Flex() pushes siblings apart without an explicit Width.
+		// An unsized Row distributes against the width available to
+		// it, so Flex() pushes siblings apart without an explicit
+		// Width — and does so within an enclosing pane, not the whole
+		// terminal.
 		distW := innerW
 		if distW <= 0 {
-			distW = r.Width - e.Style.Padding[1] - e.Style.Padding[3]
+			distW = r.availWidth() - e.Style.Padding[1] - e.Style.Padding[3]
 		}
 		distributeRow(e.Children, parts, e.Gap, distW)
 		if e.Align == AlignStretch && innerH > 0 {
@@ -597,6 +657,17 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		out = lipgloss.JoinHorizontal(alignToPosition(e.Align), parts...)
 	} else {
 		out = lipgloss.JoinVertical(alignToPosition(e.Align), parts...)
+		// JoinVertical aligns children against the widest child, not
+		// against the Box. With a resolved width the children should
+		// sit against the Box's inner width instead, so a centered
+		// Column centers in the space it actually occupies rather
+		// than hugging its own content.
+		if innerW > 0 && e.Align != AlignStart && e.Align != AlignStretch {
+			out = lipgloss.NewStyle().
+				Width(innerW).
+				Align(alignToPosition(e.Align)).
+				Render(out)
+		}
 	}
 
 	style := e.Style
@@ -728,6 +799,11 @@ func distributeColumn(children []Element, parts []string, gap, height int) {
 	}
 	slack := height - used
 	if slack <= 0 {
+		// The children already overflow the Column. Growing children
+		// are the ones meant to absorb the difference, so clip them
+		// back rather than letting the excess push later siblings —
+		// a pinned footer, say — off the bottom of the screen.
+		clipColumnOverflow(children, parts, -slack)
 		return
 	}
 
@@ -752,6 +828,36 @@ func distributeColumn(children []Element, parts []string, gap, height int) {
 		}
 		target := lipgloss.Height(parts[i]) + share
 		parts[i] = lipgloss.NewStyle().Height(target).Render(parts[i])
+	}
+}
+
+// clipColumnOverflow trims excess lines off the growing children of an
+// over-full Column, largest first, so the total fits the height the
+// Column was given. Children with no Grow are left alone: they asked
+// for a fixed size, and it is the flexible ones that are meant to give.
+func clipColumnOverflow(children []Element, parts []string, excess int) {
+	for excess > 0 {
+		// Trim the tallest growing child each pass, so several
+		// oversized panes shrink evenly rather than one collapsing.
+		best, bestH := -1, 1
+		for i, c := range children {
+			if flexWeight(c) == 0 {
+				continue
+			}
+			if h := lipgloss.Height(parts[i]); h > bestH {
+				best, bestH = i, h
+			}
+		}
+		if best < 0 {
+			return
+		}
+		lines := strings.Split(parts[best], "\n")
+		cut := min(excess, len(lines)-1)
+		if cut <= 0 {
+			return
+		}
+		parts[best] = strings.Join(lines[:len(lines)-cut], "\n")
+		excess -= cut
 	}
 }
 
@@ -828,7 +934,13 @@ func (r *tuiRenderer) renderCheckbox(e CheckboxEl) string {
 // From e.Style: Padding and Width shape the interior, Margin wraps the
 // finished box, BorderColor colors the frame. Title text is bold.
 func (r *tuiRenderer) renderCard(e CardEl) string {
-	inner := r.renderEl(e.Child)
+	// Inside the border and padding the child has the card's width
+	// less two border columns; an unsized card leaves avail alone.
+	childAvail := 0
+	if e.Style.Width > 2 {
+		childAvail = e.Style.Width - 2 - e.Style.Padding[1] - e.Style.Padding[3]
+	}
+	inner := r.withAvail(childAvail, func() string { return r.renderEl(e.Child) })
 	innerStyle := lipgloss.NewStyle().
 		Padding(e.Style.Padding[0], e.Style.Padding[1], e.Style.Padding[2], e.Style.Padding[3])
 	if e.Style.Width > 2 {

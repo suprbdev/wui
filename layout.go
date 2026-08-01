@@ -38,6 +38,34 @@ func Centered(child Element) Element {
 	}
 }
 
+// CenteredX centers children horizontally across the full width
+// available, without claiming any vertical space. Unlike Centered it is
+// safe inside an AppShell body: Centered fills the terminal height and
+// would push the header and footer off screen.
+//
+// Use it to center a banner, a title, or a hint line within whatever
+// pane it sits in.
+func CenteredX(children ...Element) Element {
+	return BoxEl{
+		Direction: Column,
+		Align:     AlignCenter,
+		Children:  children,
+		Style:     Style{Width: Fill},
+	}
+}
+
+// AlignedX places children horizontally within the full width available
+// — AlignStart (the default) left, AlignCenter middle, AlignEnd right —
+// without taking vertical space. CenteredX is the AlignCenter case.
+func AlignedX(align Align, children ...Element) Element {
+	return BoxEl{
+		Direction: Column,
+		Align:     align,
+		Children:  children,
+		Style:     Style{Width: Fill},
+	}
+}
+
 // Grow wraps child in a Box that takes n shares of the leftover space
 // along the parent Box's axis. It is the building block AppShell and
 // Split use; reach for it directly when composing custom layouts.
