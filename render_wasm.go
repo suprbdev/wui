@@ -291,6 +291,9 @@ func (r *wasmRenderer) renderBox(e BoxEl, doc js.Value) js.Value {
 		dir = "column"
 	}
 	css := "display:flex;flex-direction:" + dir + ";"
+	if e.Wrap {
+		css += "flex-wrap:wrap;"
+	}
 	if e.Gap > 0 {
 		// Gap is terminal cells in the TUI; ch/lh (with an em
 		// fallback) are the closest CSS analogues.
@@ -298,6 +301,9 @@ func (r *wasmRenderer) renderBox(e BoxEl, doc js.Value) js.Value {
 	}
 	if a := alignItemsCSS(e.Align); a != "" {
 		css += "align-items:" + a + ";"
+	}
+	if j := justifyContentCSS(e.Justify); j != "" {
+		css += "justify-content:" + j + ";"
 	}
 	n.Set("style", css+styleToCSS(e.Style))
 	for _, c := range e.Children {
@@ -566,9 +572,22 @@ func styleToCSS(s Style) string {
 	// height) vertically with an em fallback for older browsers.
 	if s.Width > 0 {
 		parts = append(parts, fmt.Sprintf("width:%dch", s.Width))
+	} else if s.Width == Fill {
+		parts = append(parts, "width:100%;box-sizing:border-box;align-self:stretch")
 	}
 	if s.Height > 0 {
 		parts = append(parts, fmt.Sprintf("height:%dem;height:%dlh", s.Height, s.Height))
+	} else if s.Height == Fill {
+		// #wui-root is a flex column, so growing is how a top-level
+		// element takes the whole viewport; min-height:0 lets nested
+		// scroll areas shrink inside it.
+		parts = append(parts, "flex:1 1 auto;min-height:0")
+	}
+	if s.Grow > 0 {
+		parts = append(parts, fmt.Sprintf("flex-grow:%d;min-width:0", s.Grow))
+	}
+	if s.MinWidth > 0 {
+		parts = append(parts, fmt.Sprintf("min-width:%dch", s.MinWidth))
 	}
 	if s.Padding != [4]int{} {
 		parts = append(parts, fmt.Sprintf("padding:%dem %dch %dem %dch",
@@ -618,6 +637,19 @@ func alignItemsCSS(a Align) string {
 	}
 }
 
+// justifyContentCSS maps a Box's Justify to justify-content. The
+// zero value emits nothing — flex-start is already the CSS default.
+func justifyContentCSS(a Align) string {
+	switch a {
+	case AlignCenter:
+		return "center"
+	case AlignEnd:
+		return "flex-end"
+	default:
+		return ""
+	}
+}
+
 // baseCSS is the default stylesheet injected by WASM builds (disable
 // with WithoutBaseCSS). It styles the semantic HTML output to visually
 // match the TUI renderer: monospace type on a dark background, buttons
@@ -635,8 +667,21 @@ body {
   line-height: 1.4;
 }
 /* pre-wrap: runs of spaces are significant in a terminal (column
-   alignment via %-Ns etc.) and must survive in HTML too. */
-#wui-root { padding: 1em 1ch; white-space: pre-wrap; }
+   alignment via %-Ns etc.) and must survive in HTML too.
+   The root is a full-viewport flex column so a top-level element with
+   Height: Fill (Fullscreen, AppShell, Centered) can grow to take the
+   whole screen; align-items keeps children at their natural width,
+   matching the TUI. */
+#wui-root {
+  padding: 1em 1ch;
+  white-space: pre-wrap;
+  box-sizing: border-box;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
 #wui-root button {
   font: inherit;
   color: inherit;

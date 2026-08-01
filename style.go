@@ -5,6 +5,12 @@ package wui
 // as CSS, with ANSI indices 0-15 translated to hex.
 type Color string
 
+// Fill, given as Style.Width or Style.Height, sizes an element to the
+// full available space: the terminal in the TUI (minus the status bar
+// row), the viewport in the browser. Intended for top-level layout
+// containers — see Fullscreen, AppShell, Centered.
+const Fill = -1
+
 // Style holds presentation properties shared by both renderers.
 // Width/Height are terminal cells in TUI and pixels in WASM.
 //
@@ -22,11 +28,21 @@ type Style struct {
 	Strike      bool
 	Padding     [4]int // top, right, bottom, left
 	Margin      [4]int // top, right, bottom, left
-	Width       int    // 0 = auto
-	Height      int    // 0 = auto
+	Width       int    // 0 = auto, Fill = all available width
+	Height      int    // 0 = auto, Fill = all available height
 	Border      bool
 	BorderColor Color
 	Align       Align // text alignment within Width; AlignStart = left
+
+	// Grow is the element's flex-grow share when it is a direct child
+	// of a Box: leftover space along the Box's axis is split between
+	// growing children in proportion to their Grow values. 0 = fixed.
+	Grow int
+
+	// MinWidth floors the element's width in cells. With Grow it sets
+	// the smallest acceptable size; in a wrapping Box it is the
+	// threshold below which the row collapses to a column.
+	MinWidth int
 }
 
 // NewStyle returns the zero Style, as the head of a builder chain.
@@ -72,11 +88,20 @@ func (s Style) Mar(v ...int) Style {
 	return s
 }
 
-// W returns a copy with the width set.
+// W returns a copy with the width set. Pass Fill for all available
+// width.
 func (s Style) W(n int) Style { s.Width = n; return s }
 
-// H returns a copy with the height set.
+// H returns a copy with the height set. Pass Fill for all available
+// height.
 func (s Style) H(n int) Style { s.Height = n; return s }
+
+// Grown returns a copy with the flex-grow share set. It only has an
+// effect on direct children of a Box.
+func (s Style) Grown(n int) Style { s.Grow = n; return s }
+
+// MinW returns a copy with the minimum width set.
+func (s Style) MinW(n int) Style { s.MinWidth = n; return s }
 
 // Bordered returns a copy with a border in the given color. Pass "" to
 // use the current foreground color.
@@ -129,6 +154,12 @@ func (s Style) Merge(other Style) Style {
 	}
 	if other.Align != AlignStart {
 		s.Align = other.Align
+	}
+	if other.Grow != 0 {
+		s.Grow = other.Grow
+	}
+	if other.MinWidth != 0 {
+		s.MinWidth = other.MinWidth
 	}
 	return s
 }

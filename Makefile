@@ -1,6 +1,6 @@
 .PHONY: help build build-wasm vet test clean release
 
-EXAMPLES := counter form todo timer dashboard
+EXAMPLES := counter form todo timer dashboard layout
 GOROOT   := $(shell go env GOROOT)
 WASM_EXEC := $(GOROOT)/lib/wasm/wasm_exec.js
 PORT     ?=

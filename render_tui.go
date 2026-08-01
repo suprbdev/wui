@@ -25,6 +25,11 @@ type tuiRenderer struct {
 	Width, Height int
 	FocusedID     string
 
+	// Reserved is the number of bottom rows the program keeps for
+	// chrome (the status bar), excluded from what Fill-height layouts
+	// may occupy.
+	Reserved int
+
 	inputs map[string]*tuiInputState
 	areas  map[string]*tuiAreaState
 	zones  *zone.Manager
@@ -498,15 +503,84 @@ func (r *tuiRenderer) renderText(e TextEl) string {
 	return styleToLipgloss(e.Style).Render(e.Content)
 }
 
+// resolveWidth turns a Style.Width into cells: Fill becomes the
+// terminal width, other negatives are treated as auto.
+func (r *tuiRenderer) resolveWidth(w int) int {
+	if w == Fill {
+		return r.Width
+	}
+	if w < 0 {
+		return 0
+	}
+	return w
+}
+
+// resolveHeight turns a Style.Height into rows: Fill becomes the
+// terminal height minus the rows reserved for the status bar.
+func (r *tuiRenderer) resolveHeight(h int) int {
+	if h == Fill {
+		h = r.Height - r.Reserved
+		if h < 0 {
+			h = 0
+		}
+		return h
+	}
+	if h < 0 {
+		return 0
+	}
+	return h
+}
+
 func (r *tuiRenderer) renderBox(e BoxEl) string {
 	parts := make([]string, 0, len(e.Children))
 	for _, c := range e.Children {
 		parts = append(parts, r.renderEl(c))
 	}
-	r.expandFlexSpacers(e, parts)
+
+	width := r.resolveWidth(e.Style.Width)
+	height := r.resolveHeight(e.Style.Height)
+	innerW := width
+	if innerW > 0 {
+		innerW -= e.Style.Padding[1] + e.Style.Padding[3]
+	}
+	innerH := height
+	if innerH > 0 {
+		innerH -= e.Style.Padding[0] + e.Style.Padding[2]
+	}
+
+	dir := e.Direction
+	if e.Wrap && dir == Row && innerW > 0 && !rowFits(e.Children, parts, e.Gap, innerW) {
+		// The children do not fit side by side: collapse to a
+		// vertical stack, the TUI's flex-wrap. Growing children take
+		// the full width so the collapsed panes stay aligned.
+		dir = Column
+		for i, c := range e.Children {
+			if s, ok := styleOf(c); ok && s.Grow > 0 {
+				parts[i] = lipgloss.NewStyle().Width(innerW).Render(parts[i])
+			}
+		}
+	}
+
+	if dir == Row {
+		// An unsized Row distributes against the terminal width, so
+		// Flex() pushes siblings apart without an explicit Width.
+		distW := innerW
+		if distW <= 0 {
+			distW = r.Width - e.Style.Padding[1] - e.Style.Padding[3]
+		}
+		distributeRow(e.Children, parts, e.Gap, distW)
+		if e.Align == AlignStretch && innerH > 0 {
+			for i := range parts {
+				parts[i] = lipgloss.NewStyle().Height(innerH).Render(parts[i])
+			}
+		}
+	} else {
+		distributeColumn(e.Children, parts, e.Gap, innerH)
+	}
+
 	if e.Gap > 0 {
 		gap := strings.Repeat(" ", e.Gap)
-		if e.Direction == Column {
+		if dir == Column {
 			gap = strings.Repeat("\n", e.Gap)
 		}
 		joined := make([]string, 0, len(parts)*2-1)
@@ -519,71 +593,166 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		parts = joined
 	}
 	var out string
-	if e.Direction == Row {
+	if dir == Row {
 		out = lipgloss.JoinHorizontal(alignToPosition(e.Align), parts...)
 	} else {
 		out = lipgloss.JoinVertical(alignToPosition(e.Align), parts...)
 	}
-	return styleToLipgloss(e.Style).Render(out)
+
+	style := e.Style
+	style.Width, style.Height = width, height
+	if e.Justify != AlignStart && (innerW > 0 || innerH > 0) {
+		// Place the joined children inside the box's resolved bounds:
+		// Justify positions along the main axis, Align across it. The
+		// placement already fills Width/Height, so unset them on the
+		// style to avoid sizing twice.
+		w, h := innerW, innerH
+		if w <= 0 {
+			w = lipgloss.Width(out)
+		}
+		if h <= 0 {
+			h = lipgloss.Height(out)
+		}
+		if dir == Row {
+			out = lipgloss.Place(w, h, alignToPosition(e.Justify), alignToPosition(e.Align), out)
+		} else {
+			out = lipgloss.Place(w, h, alignToPosition(e.Align), alignToPosition(e.Justify), out)
+		}
+		style.Width, style.Height = 0, 0
+	}
+	return styleToLipgloss(style).Render(out)
 }
 
-// expandFlexSpacers fills zero-size (Flex) spacers in a Row with the
-// width left over after the fixed children, splitting it evenly between
-// them. It writes into parts in place. Columns have no bounded height
-// to distribute here, so flex spacers there stay empty.
-func (r *tuiRenderer) expandFlexSpacers(e BoxEl, parts []string) {
-	if e.Direction != Row {
-		return
+// flexWeight returns the flex-grow share of a Box child: its style's
+// Grow, with a zero-size (Flex) spacer defaulting to one share.
+func flexWeight(c Element) int {
+	if sp, ok := c.(SpacerEl); ok && sp.Size <= 0 {
+		return 1
 	}
-	var flexIdx []int
-	for i, c := range e.Children {
-		if sp, ok := c.(SpacerEl); ok && sp.Size <= 0 {
-			flexIdx = append(flexIdx, i)
-		}
+	if s, ok := styleOf(c); ok && s.Grow > 0 {
+		return s.Grow
 	}
-	if len(flexIdx) == 0 {
-		return
-	}
+	return 0
+}
 
-	avail := e.Style.Width
-	if avail <= 0 {
-		avail = r.Width
-	}
-	avail -= e.Style.Padding[1] + e.Style.Padding[3]
+// rowFits reports whether the children fit side by side in width
+// cells, counting each child at its natural width floored by its
+// MinWidth — the check behind Wrap's collapse.
+func rowFits(children []Element, parts []string, gap, width int) bool {
 	used := 0
 	for i, p := range parts {
-		if !containsInt(flexIdx, i) {
-			used += lipgloss.Width(p)
+		w := lipgloss.Width(p)
+		if s, ok := styleOf(children[i]); ok && s.MinWidth > w {
+			w = s.MinWidth
 		}
+		used += w
 	}
-	if e.Gap > 0 && len(parts) > 1 {
-		used += e.Gap * (len(parts) - 1)
+	if gap > 0 && len(parts) > 1 {
+		used += gap * (len(parts) - 1)
+	}
+	return used <= width
+}
+
+// distributeRow splits the width left over after the children's
+// natural sizes between the flexible ones — zero-size (Flex) spacers
+// and children with Style.Grow — in proportion to their weights. It
+// writes into parts in place.
+func distributeRow(children []Element, parts []string, gap, width int) {
+	if width <= 0 {
+		return
+	}
+	total := 0
+	for _, c := range children {
+		total += flexWeight(c)
+	}
+	if total == 0 {
+		return
 	}
 
-	slack := avail - used
+	used := 0
+	for _, p := range parts {
+		used += lipgloss.Width(p)
+	}
+	if gap > 0 && len(parts) > 1 {
+		used += gap * (len(parts) - 1)
+	}
+	slack := width - used
 	if slack <= 0 {
 		return
 	}
-	each := slack / len(flexIdx)
-	extra := slack % len(flexIdx)
-	for n, i := range flexIdx {
-		w := each
-		if n < extra {
-			w++
+
+	given := 0
+	seen := 0
+	for i, c := range children {
+		w := flexWeight(c)
+		if w == 0 {
+			continue
 		}
-		if w > 0 {
-			parts[i] = strings.Repeat(" ", w)
+		seen += w
+		// Cumulative rounding keeps the shares summing to slack.
+		share := slack*seen/total - given
+		given += share
+		if share <= 0 {
+			continue
 		}
+		if _, isSpacer := c.(SpacerEl); isSpacer {
+			parts[i] = strings.Repeat(" ", share)
+			continue
+		}
+		target := lipgloss.Width(parts[i]) + share
+		parts[i] = lipgloss.NewStyle().Width(target).Render(parts[i])
 	}
 }
 
-func containsInt(s []int, v int) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
+// distributeColumn is distributeRow along the vertical axis. It only
+// runs when the Box has a resolved height to distribute — an
+// auto-height Column has no slack.
+func distributeColumn(children []Element, parts []string, gap, height int) {
+	if height <= 0 {
+		return
 	}
-	return false
+	total := 0
+	for _, c := range children {
+		total += flexWeight(c)
+	}
+	if total == 0 {
+		return
+	}
+
+	used := 0
+	for _, p := range parts {
+		used += lipgloss.Height(p)
+	}
+	if gap > 0 && len(parts) > 1 {
+		used += gap * (len(parts) - 1)
+	}
+	slack := height - used
+	if slack <= 0 {
+		return
+	}
+
+	given := 0
+	seen := 0
+	for i, c := range children {
+		w := flexWeight(c)
+		if w == 0 {
+			continue
+		}
+		seen += w
+		share := slack*seen/total - given
+		given += share
+		if share <= 0 {
+			continue
+		}
+		if _, isSpacer := c.(SpacerEl); isSpacer {
+			// A part occupies lipgloss.Height lines once joined; an
+			// n-line spacer is n-1 newlines.
+			parts[i] = strings.Repeat("\n", lipgloss.Height(parts[i])+share-1)
+			continue
+		}
+		target := lipgloss.Height(parts[i]) + share
+		parts[i] = lipgloss.NewStyle().Height(target).Render(parts[i])
+	}
 }
 
 // alignToPosition maps Align onto a lipgloss join position: the

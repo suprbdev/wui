@@ -32,9 +32,20 @@ type TextEl struct {
 type BoxEl struct {
 	Direction Direction
 	Gap       int
-	Align     Align
+	Align     Align // cross-axis placement of children (align-items)
 	Children  []Element
 	Style     Style
+
+	// Justify distributes children along the Box's main axis
+	// (justify-content). It needs a resolved main-axis size to work
+	// against — Style.Width for a Row, Style.Height for a Column —
+	// and AlignStretch behaves as AlignStart.
+	Justify Align
+
+	// Wrap lets a Row collapse: in HTML it is flex-wrap, in the TUI
+	// the Row re-lays itself out as a Column when its children do not
+	// fit the available width. See Sidebar for the ready-made use.
+	Wrap bool
 }
 
 type ButtonEl struct {
@@ -292,6 +303,47 @@ func Children(el Element) []Element {
 		return []Element{v.Child}
 	}
 	return nil
+}
+
+// styleOf returns the Style carried by el, when its type has one. It
+// is how a Box reads layout hints (Grow, MinWidth) off its children
+// without enumerating element types at every call site.
+func styleOf(el Element) (Style, bool) {
+	switch v := el.(type) {
+	case TextEl:
+		return v.Style, true
+	case BoxEl:
+		return v.Style, true
+	case ButtonEl:
+		return v.Style, true
+	case TextInputEl:
+		return v.Style, true
+	case FormEl:
+		return v.Style, true
+	case ListEl:
+		return v.Style, true
+	case ScrollAreaEl:
+		return v.Style, true
+	case CheckboxEl:
+		return v.Style, true
+	case CardEl:
+		return v.Style, true
+	case LinkEl:
+		return v.Style, true
+	case TableEl:
+		return v.Style, true
+	case DividerEl:
+		return v.Style, true
+	case ProgressEl:
+		return v.Style, true
+	case SpinnerEl:
+		return v.Style, true
+	case SelectEl:
+		return v.Style, true
+	case TextAreaEl:
+		return v.Style, true
+	}
+	return Style{}, false
 }
 
 // Walk calls fn for el and every descendant, depth-first in tree order.

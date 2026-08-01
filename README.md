@@ -478,6 +478,37 @@ wui.List(false, wui.Map(m.items, func(i int, s string) wui.Element {
 
 `Group`, `HStack`, `VStack`, and `Center` cover the common layout shorthands.
 
+### Layouts
+
+Ready-made application layouts, built entirely from `Box` plus the flex
+hints below — there are no dedicated layout element types:
+
+```go
+wui.Fullscreen(children...)          // Column filling the terminal/viewport
+wui.AppShell(header, body, footer)   // pinned header/footer, body takes the rest
+wui.Centered(child)                  // centered both axes — login box, splash
+wui.Sidebar(side, main)              // fixed side pane + growing main pane
+wui.Split(a, b, ...)                 // equal side-by-side shares
+wui.Grow(1, child)                   // child takes n shares of leftover space
+```
+
+`Sidebar` is responsive: when the viewport is too narrow for the main
+pane's minimum width, the panes collapse into a vertical stack (CSS
+`flex-wrap` in the browser; the TUI re-lays the row out as a column).
+Tune it with `SidebarWidth(n)`, `SidebarMinMain(n)`, `SidebarGap(n)`,
+and `SidebarRight()`.
+
+The primitives underneath, usable on any element's `Style` / any `Box`:
+
+- `wui.Fill` as a `Style` `Width`/`Height` fills the available space —
+  the terminal (minus the status bar) or the browser viewport.
+- `Style.Grow` gives a Box child a flex-grow share of leftover space
+  along the Box's axis; `Style.MinWidth` floors its width.
+- `BoxEl.Justify` distributes children along the main axis
+  (`justify-content`); `BoxEl.Align` remains the cross axis.
+- `BoxEl.Wrap` lets a Row collapse to a stack when its children don't
+  fit.
+
 ---
 
 ## Keyboard shortcuts

@@ -378,8 +378,15 @@ func (a *teaAdapter) submitForm(form *FormEl) Msg {
 func (a *teaAdapter) View() string {
 	a.focus.SetIDs(focusableIDs(collectFocusables(a.model.View())))
 	a.renderer.FocusedID = a.focus.FocusedID()
+	// The bar is built before the body so Fill-height layouts know how
+	// many rows remain for them.
+	bar := a.statusBar()
+	a.renderer.Reserved = 0
+	if bar != "" {
+		a.renderer.Reserved = 1
+	}
 	view := a.renderer.Render(a.model.View())
-	if bar := a.statusBar(); bar != "" {
+	if bar != "" {
 		view = a.withStatusBar(view, bar)
 	}
 	// Scan strips the zero-width zone markers and records each zone's
