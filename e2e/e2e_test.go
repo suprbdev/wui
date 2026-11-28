@@ -308,11 +308,11 @@ func TestFormButtonsAndEnter(t *testing.T) {
 
 func TestRenderPreservesBrowserState(t *testing.T) {
 	ctx := page(t, 1000)
-	eval[bool](t, ctx, `document.querySelector('[data-wui-scroll]').scrollTop = 120; document.querySelector('#area').scrollTop = 60; true`)
+	eval[bool](t, ctx, `byText('scroll line 0').closest('[style*=overflow]').scrollTop = 120; document.querySelector('#area').scrollTop = 60; true`)
 
 	typeInto(t, ctx, "text", "abcdef")
 	waitText(t, ctx, "text=abcdef")
-	if got := eval[float64](t, ctx, `document.querySelector('[data-wui-scroll]').scrollTop`); got != 120 {
+	if got := eval[float64](t, ctx, `byText('scroll line 0').closest('[style*=overflow]').scrollTop`); got != 120 {
 		t.Errorf("scroll area scrollTop after re-render = %v, want 120", got)
 	}
 	if got := eval[float64](t, ctx, `document.querySelector('#area').scrollTop`); got != 60 {
@@ -332,5 +332,32 @@ func TestRenderPreservesBrowserState(t *testing.T) {
 	}
 	if got := eval[string](t, ctx, `document.activeElement.id`); got != "area" {
 		t.Errorf("focus moved to %q, want area", got)
+	}
+}
+
+func TestRenderPatchesInsteadOfReplacing(t *testing.T) {
+	ctx := page(t, 1000)
+	do(t, ctx, `window.btn = document.getElementById("btn:click"); window.lbl = byText("clicks=0"); window.lbl.wuiMark = 1`)
+	typeInto(t, ctx, "uncontrolled", "kept")
+	do(t, ctx, `document.getElementById("btn:click").click()`)
+	waitText(t, ctx, "clicks=1")
+	waitText(t, ctx, "odd-clicks")
+
+	if !eval[bool](t, ctx, `document.getElementById("btn:click") === window.btn`) {
+		t.Error("button DOM node was recreated by a re-render")
+	}
+	if !eval[bool](t, ctx, `byText("clicks=1").wuiMark === 1`) {
+		t.Error("text node was recreated instead of having its text patched")
+	}
+	if got := eval[string](t, ctx, `document.getElementById("uncontrolled").value`); got != "kept" {
+		t.Errorf("input after a toggled If lost its typed value: %q", got)
+	}
+	do(t, ctx, `document.getElementById("btn:click").click()`)
+	waitText(t, ctx, "clicks=2")
+	if eval[bool](t, ctx, `!!byText("odd-clicks")`) {
+		t.Error("If(false) still renders its element")
+	}
+	if got := eval[string](t, ctx, `document.getElementById("uncontrolled").value`); got != "kept" {
+		t.Errorf("input lost its typed value when the If above it turned off: %q", got)
 	}
 }

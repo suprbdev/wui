@@ -3,601 +3,259 @@
 package wui
 
 import (
-	"fmt"
 	"strings"
 	"syscall/js"
 )
 
-// wasmRenderer performs a full-replace render of an Element tree into
-// a root DOM node. v1 does no VDOM diffing: each render clears and
-// rebuilds the subtree, preserving focus and in-progress input values
-// across the replace.
+// wasmRenderer renders an Element tree into a root DOM node by patching:
+// each render describes the tree as vnodes (see describeTree) and
+// updates the live DOM in place toward that description, creating and
+// removing nodes only where the shape changed. Nodes the user is
+// interacting with therefore keep their browser-owned state — focus,
+// caret, scroll offset, in-progress typing — across renders.
 //
-// Elements carry their own callbacks (ButtonEl.OnClick, etc.); the
-// renderer wires each DOM event directly to the matching callback and
-// forwards the resulting Msg to dispatch.
+// Event listeners are registered once per DOM node; each reads its
+// handler from a slot that every patch updates, so re-rendering does
+// not churn js.Funcs.
 type wasmRenderer struct {
 	root     js.Value
 	dispatch func(Msg)
-	funcs    []js.Func
+	doc      js.Value
+	tree     *mounted
+}
 
-	// prevValues snapshots live <input> values at the start of each
-	// render; lastSpec records the spec Value each input was last
-	// rendered with. Together they let renderTextInput distinguish
-	// programmatic value changes (respect the new spec) from
-	// in-progress typing (preserve the live value) — mirroring the
-	// TUI renderer's ensureInput.
-	prevValues map[string]string
-	lastSpec   map[string]string
+// mounted is a vnode together with the DOM node created for it.
+type mounted struct {
+	v         *vnode
+	dom       js.Value
+	listeners map[string]*listener
+	kids      []*mounted
+}
 
-	// bpSeq numbers Responsive elements within a render so each gets
-	// unique breakpoint class names. Reset at the start of Render so
-	// the names stay stable frame to frame.
-	bpSeq int
-
-	// inRow reports whether the element about to be rendered is a
-	// direct child of a Row Box. renderBox sets it before each child
-	// and renderEl consumes it, so it never leaks to grandchildren.
-	inRow bool
-
-	// scrollSeq numbers ScrollAreas in render order. With an unchanged
-	// tree shape the same area gets the same number every frame, which
-	// is what lets Render carry scroll offsets across the replace.
-	scrollSeq int
+// listener is a DOM event listener whose handler can be swapped.
+type listener struct {
+	fn vhandler
+	js js.Func
 }
 
 func newWASMRenderer(root js.Value, dispatch func(Msg)) *wasmRenderer {
 	return &wasmRenderer{
 		root:     root,
 		dispatch: dispatch,
-		lastSpec: make(map[string]string),
+		doc:      js.Global().Get("document"),
 	}
 }
 
+// Render patches the DOM under root to match el.
 func (r *wasmRenderer) Render(el Element) {
-	doc := js.Global().Get("document")
-
 	activeID := ""
-	var sel *selection
-	if active := doc.Get("activeElement"); !active.IsNull() && !active.IsUndefined() {
+	if active := r.doc.Get("activeElement"); !active.IsNull() && !active.IsUndefined() &&
+		r.root.Call("contains", active).Bool() {
 		activeID = active.Get("id").String()
-		sel = saveSelection(active)
 	}
-	r.prevValues = r.collectInputValues(doc)
-	scrolls := r.collectScrollOffsets()
 
-	for _, f := range r.funcs {
-		f.Release()
+	v := describeTree(el)
+	if r.tree == nil {
+		r.tree = r.create(v)
+		r.root.Call("appendChild", r.tree.dom)
+	} else {
+		r.tree = r.patch(r.tree, v)
 	}
-	r.funcs = r.funcs[:0]
-	r.bpSeq = 0
-	r.scrollSeq = 0
 
-	r.root.Set("innerHTML", "")
-	node := r.renderEl(el, doc)
-	r.root.Call("appendChild", node)
-
-	r.restoreScrollOffsets(scrolls)
-	if activeID != "" {
-		if el := doc.Call("getElementById", activeID); !el.IsNull() {
-			el.Call("focus", map[string]any{"preventScroll": true})
-			sel.restore(el)
-		}
-	}
-}
-
-// selection is a text control's caret or selected range, saved across
-// the full-tree replace: assigning value to the recreated control would
-// otherwise put the caret at the end of the text after every keystroke.
-type selection struct {
-	start, end int
-	direction  string
-	value      string
-}
-
-// saveSelection captures n's selection, or returns nil when n is not a
-// text control with one (checkboxes, buttons, email inputs).
-func saveSelection(n js.Value) *selection {
-	switch n.Get("tagName").String() {
-	case "INPUT", "TEXTAREA":
-	default:
-		return nil
-	}
-	start := n.Get("selectionStart")
-	if start.IsNull() || start.IsUndefined() {
-		return nil
-	}
-	return &selection{
-		start:     start.Int(),
-		end:       n.Get("selectionEnd").Int(),
-		direction: n.Get("selectionDirection").String(),
-		value:     n.Get("value").String(),
-	}
-}
-
-// restore reapplies the selection when n still holds the text it was
-// taken from. A value the app replaced keeps the browser's default
-// caret, since the old offsets no longer mean anything.
-func (s *selection) restore(n js.Value) {
-	if s == nil || n.Get("value").String() != s.value {
+	if activeID == "" {
 		return
 	}
-	n.Call("setSelectionRange", s.start, s.end, s.direction)
-}
-
-// scrollOffset is a scroll container's position, saved across the
-// full-tree replace.
-type scrollOffset struct{ top, left float64 }
-
-// scrollKeySelector matches the scroll containers whose position
-// survives a render: ScrollAreas, keyed by their render-order number,
-// and textareas, keyed by id.
-const scrollKeySelector = `[data-wui-scroll], textarea[id]`
-
-// scrollKey identifies a scroll container from scrollKeySelector.
-func scrollKey(n js.Value) string {
-	if k := n.Get("dataset").Get("wuiScroll"); !k.IsUndefined() {
-		return "scroll:" + k.String()
-	}
-	return "id:" + n.Get("id").String()
-}
-
-// collectScrollOffsets snapshots every scrolled container before the
-// replace recreates it at offset zero.
-func (r *wasmRenderer) collectScrollOffsets() map[string]scrollOffset {
-	nodes := r.root.Call("querySelectorAll", scrollKeySelector)
-	var out map[string]scrollOffset
-	for i, n := 0, nodes.Get("length").Int(); i < n; i++ {
-		node := nodes.Call("item", i)
-		top, left := node.Get("scrollTop").Float(), node.Get("scrollLeft").Float()
-		if top == 0 && left == 0 {
-			continue
-		}
-		if out == nil {
-			out = make(map[string]scrollOffset)
-		}
-		out[scrollKey(node)] = scrollOffset{top, left}
-	}
-	return out
-}
-
-// restoreScrollOffsets reapplies offsets saved by collectScrollOffsets
-// to the matching containers of the new tree.
-func (r *wasmRenderer) restoreScrollOffsets(saved map[string]scrollOffset) {
-	if len(saved) == 0 {
-		return
-	}
-	nodes := r.root.Call("querySelectorAll", scrollKeySelector)
-	for i, n := 0, nodes.Get("length").Int(); i < n; i++ {
-		node := nodes.Call("item", i)
-		if off, ok := saved[scrollKey(node)]; ok {
-			node.Set("scrollTop", off.top)
-			node.Set("scrollLeft", off.left)
+	if active := r.doc.Get("activeElement"); active.IsNull() || !r.root.Call("contains", active).Bool() {
+		if n := r.doc.Call("getElementById", activeID); !n.IsNull() {
+			n.Call("focus", map[string]any{"preventScroll": true})
 		}
 	}
 }
 
-func (r *wasmRenderer) collectInputValues(doc js.Value) map[string]string {
-	values := make(map[string]string)
-	nodeList := r.root.Call("querySelectorAll", `input:not([type="checkbox"]), textarea`)
-	length := nodeList.Get("length").Int()
-	for i := 0; i < length; i++ {
-		n := nodeList.Call("item", i)
-		id := n.Get("id").String()
-		if id != "" {
-			values[id] = n.Get("value").String()
+// create builds the DOM for v and everything under it.
+func (r *wasmRenderer) create(v *vnode) *mounted {
+	m := &mounted{v: v}
+	if v.tag == commentTag {
+		m.dom = r.doc.Call("createComment", "")
+		return m
+	}
+	m.dom = r.doc.Call("createElement", v.tag)
+	for name, val := range v.attrs {
+		m.dom.Call("setAttribute", name, val)
+	}
+	if len(v.kids) == 0 {
+		if v.text != "" {
+			m.dom.Set("textContent", v.text)
+		}
+	} else {
+		m.kids = make([]*mounted, len(v.kids))
+		for i, k := range v.kids {
+			m.kids[i] = r.create(k)
+			m.dom.Call("appendChild", m.kids[i].dom)
 		}
 	}
-	return values
-}
-
-func (r *wasmRenderer) addFunc(f js.Func) js.Func {
-	r.funcs = append(r.funcs, f)
-	return f
-}
-
-func (r *wasmRenderer) renderEl(el Element, doc js.Value) js.Value {
-	inRow := r.inRow
-	r.inRow = false
-	switch e := el.(type) {
-	case TextEl:
-		return r.renderText(e, doc)
-	case BoxEl:
-		return r.renderBox(e, doc)
-	case ButtonEl:
-		return r.renderButton(e, doc)
-	case TextInputEl:
-		return r.renderTextInput(e, doc)
-	case CheckboxEl:
-		return r.renderCheckbox(e, doc)
-	case CardEl:
-		return r.renderCard(e, doc)
-	case FormEl:
-		return r.renderForm(e, doc)
-	case ListEl:
-		return r.renderList(e, doc)
-	case ScrollAreaEl:
-		return r.renderScroll(e, doc)
-	case LinkEl:
-		return r.renderLink(e, doc)
-	case TableEl:
-		return r.renderTable(e, doc)
-	case EmptyEl:
-		// A zero-size, non-rendering placeholder keeps appendChild
-		// callers uniform without affecting layout.
-		return doc.Call("createDocumentFragment")
-	case ResponsiveEl:
-		return r.renderResponsive(e, doc, inRow)
-	case SpacerEl:
-		return r.renderSpacer(e, doc, inRow)
-	case DividerEl:
-		return r.renderDivider(e, doc)
-	case ProgressEl:
-		return r.renderProgress(e, doc)
-	case SpinnerEl:
-		return r.renderSpinner(e, doc)
-	case SelectEl:
-		return r.renderSelect(e, doc)
-	case TextAreaEl:
-		return r.renderTextArea(e, doc)
-	default:
-		return doc.Call("createElement", "span")
+	for _, p := range v.props {
+		m.dom.Set(p.name, p.value)
 	}
+	r.listen(m, v.on)
+	return m
 }
 
-// renderSpacer emits fixed blank space along the parent Box's main
-// axis, or a flex:1 stretch when Size is zero — the CSS analogue of the
-// TUI's leftover-width distribution.
-func (r *wasmRenderer) renderSpacer(e SpacerEl, doc js.Value, inRow bool) js.Value {
-	n := doc.Call("createElement", "span")
-	n.Set("style", spacerCSS(e.Size, inRow))
-	return n
-}
-
-func (r *wasmRenderer) renderDivider(e DividerEl, doc js.Value) js.Value {
-	if e.Label == "" {
-		n := doc.Call("createElement", "hr")
-		n.Set("className", "wui-divider")
-		applyStyle(n, e.Style)
+// patch updates m's DOM to match v and returns the mounted node now in
+// m's place: m itself, or a replacement when the tag or key changed.
+func (r *wasmRenderer) patch(m *mounted, v *vnode) *mounted {
+	if m.v.tag != v.tag || m.v.key != v.key {
+		n := r.create(v)
+		m.dom.Call("replaceWith", n.dom)
+		r.release(m)
 		return n
 	}
-	n := doc.Call("createElement", "div")
-	n.Set("className", "wui-divider-labeled")
-	applyStyle(n, e.Style)
-	label := doc.Call("createElement", "span")
-	label.Set("textContent", e.Label)
-	n.Call("appendChild", label)
-	return n
-}
-
-// renderProgress uses <progress>, the semantic element, styled by the
-// base CSS to read like the TUI's block bar.
-func (r *wasmRenderer) renderProgress(e ProgressEl, doc js.Value) js.Value {
-	wrap := doc.Call("createElement", "span")
-	wrap.Set("className", "wui-progress")
-
-	bar := doc.Call("createElement", "progress")
-	v := clampUnit(e.Value)
-	bar.Set("max", 1)
-	bar.Set("value", v)
-	width := e.Width
-	if width <= 0 {
-		width = 20
+	if v.tag == commentTag {
+		m.v = v
+		return m
 	}
-	bar.Set("style", fmt.Sprintf("width:%dch;", width)+progressCSS(e.Style))
-	applyClass(bar, e.Style)
-	wrap.Call("appendChild", bar)
 
-	if e.ShowLabel {
-		label := doc.Call("createElement", "span")
-		label.Set("textContent", fmt.Sprintf(" %d%%", int(v*100+0.5)))
-		wrap.Call("appendChild", label)
-	}
-	return wrap
-}
-
-// renderSpinner draws the same glyph cycle as the TUI, so an app's frame
-// counter animates identically on both platforms.
-func (r *wasmRenderer) renderSpinner(e SpinnerEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "span")
-	text := spinnerGlyph(e.Frame)
-	if e.Label != "" {
-		text += " " + e.Label
-	}
-	n.Set("textContent", text)
-	applyStyle(n, e.Style)
-	return n
-}
-
-func (r *wasmRenderer) renderSelect(e SelectEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "select")
-	n.Set("id", e.ID)
-	if e.Disabled {
-		n.Set("disabled", true)
-	}
-	applyStyle(n, e.Style)
-
-	for _, o := range e.Options {
-		opt := doc.Call("createElement", "option")
-		opt.Set("value", o.Value)
-		label := o.Label
-		if label == "" {
-			label = o.Value
+	old := m.v
+	for name, val := range v.attrs {
+		if cur, ok := old.attrs[name]; !ok || cur != val {
+			m.dom.Call("setAttribute", name, val)
 		}
-		opt.Set("textContent", label)
-		if o.Value == e.Value {
-			opt.Set("selected", true)
+	}
+	for name := range old.attrs {
+		if _, ok := v.attrs[name]; !ok {
+			m.dom.Call("removeAttribute", name)
 		}
-		n.Call("appendChild", opt)
 	}
 
-	spec := e
-	changeFn := js.FuncOf(func(this js.Value, args []js.Value) any {
-		val := args[0].Get("target").Get("value").String()
-		r.dispatch(selectChangeMsg(spec, val))
-		return nil
-	})
-	r.addFunc(changeFn)
-	n.Call("addEventListener", "change", changeFn)
-	return n
+	switch {
+	case len(v.kids) > 0:
+		if len(m.kids) == 0 && old.text != "" {
+			m.dom.Set("textContent", "")
+		}
+		r.patchKids(m, v.kids)
+	case len(m.kids) > 0:
+		for _, k := range m.kids {
+			r.release(k)
+		}
+		m.kids = nil
+		m.dom.Set("textContent", v.text)
+	case v.text != old.text:
+		m.dom.Set("textContent", v.text)
+	}
+
+	for i, p := range v.props {
+		switch {
+		case p.live:
+			if !propEquals(m.dom.Get(p.name), p.value) {
+				m.dom.Set(p.name, p.value)
+			}
+		case i >= len(old.props) || old.props[i].name != p.name || old.props[i].value != p.value:
+			m.dom.Set(p.name, p.value)
+		}
+	}
+
+	r.listen(m, v.on)
+	m.v = v
+	return m
 }
 
-func (r *wasmRenderer) renderTextArea(e TextAreaEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "textarea")
-	n.Set("id", e.ID)
-	rows := e.Rows
-	if rows <= 0 {
-		rows = 4
+// patchKids patches m's children positionally against want, appending
+// and removing nodes at the end as the count changes.
+func (r *wasmRenderer) patchKids(m *mounted, want []*vnode) {
+	common := min(len(m.kids), len(want))
+	for i := 0; i < common; i++ {
+		m.kids[i] = r.patch(m.kids[i], want[i])
 	}
-	n.Set("rows", rows)
-	n.Set("placeholder", e.Placeholder)
-	if e.Disabled {
-		n.Set("disabled", true)
+	for _, k := range m.kids[common:] {
+		k.dom.Call("remove")
+		r.release(k)
 	}
-
-	// Same rule as single-line inputs: keep in-progress typing across
-	// the full-tree replace unless the app changed the spec value.
-	val := e.Value
-	if prev, ok := r.prevValues[e.ID]; ok && r.lastSpec[e.ID] == e.Value {
-		val = prev
+	m.kids = m.kids[:common]
+	for _, v := range want[common:] {
+		k := r.create(v)
+		m.dom.Call("appendChild", k.dom)
+		m.kids = append(m.kids, k)
 	}
-	r.lastSpec[e.ID] = e.Value
-	n.Set("value", val)
-	applyStyle(n, e.Style)
-
-	if e.OnChange != nil {
-		onChange := e.OnChange
-		inputFn := js.FuncOf(func(this js.Value, args []js.Value) any {
-			r.dispatch(onChange(args[0].Get("target").Get("value").String()))
-			return nil
-		})
-		r.addFunc(inputFn)
-		n.Call("addEventListener", "input", inputFn)
-	}
-	return n
 }
 
-func (r *wasmRenderer) renderText(e TextEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "span")
-	n.Set("textContent", e.Content)
-	applyStyle(n, e.Style)
-	return n
-}
-
-func (r *wasmRenderer) renderBox(e BoxEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "div")
-	dir := "row"
-	if e.Direction == Column {
-		dir = "column"
+// listen points m's listeners at the handlers in on, registering a DOM
+// listener the first time an event type appears. Event types no longer
+// handled keep their listener with no handler, so the registration
+// never has to be undone mid-dispatch.
+func (r *wasmRenderer) listen(m *mounted, on map[string]vhandler) {
+	for _, l := range m.listeners {
+		l.fn = nil
 	}
-	css := "display:flex;flex-direction:" + dir + ";"
-	if e.Wrap {
-		css += "flex-wrap:wrap;"
-	}
-	if e.Gap > 0 {
-		// Gap is terminal cells in the TUI; ch/lh (with an em
-		// fallback) are the closest CSS analogues.
-		css += fmt.Sprintf("column-gap:%dch;row-gap:%dem;row-gap:%dlh;", e.Gap, e.Gap, e.Gap)
-	}
-	if a := alignItemsCSS(e.Align); a != "" {
-		css += "align-items:" + a + ";"
-	}
-	if j := justifyContentCSS(e.Justify); j != "" {
-		css += "justify-content:" + j + ";"
-	}
-	n.Set("style", css+styleToCSS(e.Style))
-	applyClass(n, e.Style)
-	for _, c := range e.Children {
-		r.inRow = e.Direction == Row
-		n.Call("appendChild", r.renderEl(c, doc))
-	}
-	return n
-}
-
-func (r *wasmRenderer) renderButton(e ButtonEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "button")
-	n.Set("textContent", e.Label)
-	// The focus key doubles as the DOM id so keyboard focus survives
-	// the full-tree replace, mirroring the TUI focus ring.
-	n.Set("id", buttonFocusKey(e))
-	if e.Disabled {
-		n.Set("disabled", true)
-	}
-	if e.OnClick != nil {
-		n.Set("type", "button")
-	} else {
-		n.Set("type", "submit")
-	}
-	applyStyle(n, e.Style)
-	if e.OnClick != nil {
-		onClick := e.OnClick
-		f := js.FuncOf(func(this js.Value, args []js.Value) any {
-			r.dispatch(onClick())
-			return nil
-		})
-		r.addFunc(f)
-		n.Call("addEventListener", "click", f)
-	}
-	return n
-}
-
-func (r *wasmRenderer) renderTextInput(e TextInputEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "input")
-	n.Set("id", e.ID)
-	if e.Password {
-		n.Set("type", "password")
-	} else {
-		n.Set("type", "text")
-	}
-	// Keep in-progress typing across the full-tree replace unless the
-	// app changed the spec value programmatically since last render.
-	val := e.Value
-	if prev, ok := r.prevValues[e.ID]; ok && r.lastSpec[e.ID] == e.Value {
-		val = prev
-	}
-	r.lastSpec[e.ID] = e.Value
-	n.Set("value", val)
-	n.Set("placeholder", e.Placeholder)
-	if e.Disabled {
-		n.Set("disabled", true)
-	}
-	applyStyle(n, e.Style)
-
-	if e.OnChange != nil {
-		onChange := e.OnChange
-		inputFn := js.FuncOf(func(this js.Value, args []js.Value) any {
-			val := args[0].Get("target").Get("value").String()
-			r.dispatch(onChange(val))
-			return nil
-		})
-		r.addFunc(inputFn)
-		n.Call("addEventListener", "input", inputFn)
-	}
-	if e.OnSubmit != nil {
-		onSubmit := e.OnSubmit
-		keydownFn := js.FuncOf(func(this js.Value, args []js.Value) any {
-			if args[0].Get("key").String() == "Enter" {
-				// Stop the enclosing form (if any) from also
-				// submitting — the input's own handler wins,
-				// matching TUI dispatch order.
-				args[0].Call("preventDefault")
-				val := args[0].Get("target").Get("value").String()
-				r.dispatch(onSubmit(val))
+	for typ, fn := range on {
+		if l, ok := m.listeners[typ]; ok {
+			l.fn = fn
+			continue
+		}
+		l := &listener{fn: fn}
+		l.js = js.FuncOf(func(this js.Value, args []js.Value) any {
+			if l.fn == nil {
+				return nil
+			}
+			if msg := l.fn(jsEvent{args[0]}); msg != nil {
+				r.dispatch(msg)
 			}
 			return nil
 		})
-		r.addFunc(keydownFn)
-		n.Call("addEventListener", "keydown", keydownFn)
+		if m.listeners == nil {
+			m.listeners = map[string]*listener{}
+		}
+		m.listeners[typ] = l
+		m.dom.Call("addEventListener", typ, l.js)
 	}
-	return n
 }
 
-// renderCheckbox renders <label><input type="checkbox"><span/></label>.
-// The native checkbox is visually hidden (browsers cannot restyle it as
-// text) and a sibling span draws the TUI-style "[ ]"/"[x]" mark via the
-// base CSS; the input still provides focus, keyboard toggling, and the
-// change event.
-func (r *wasmRenderer) renderCheckbox(e CheckboxEl, doc js.Value) js.Value {
-	label := doc.Call("createElement", "label")
-	label.Set("className", "wui-checkbox")
-	applyStyle(label, e.Style)
-
-	input := doc.Call("createElement", "input")
-	input.Set("type", "checkbox")
-	input.Set("id", e.ID)
-	input.Set("checked", e.Checked)
-	if e.Disabled {
-		input.Set("disabled", true)
+// release frees the js.Funcs of m and everything under it. It is safe
+// while one of them is running: the node is already out of the tree.
+func (r *wasmRenderer) release(m *mounted) {
+	for _, l := range m.listeners {
+		l.fn = nil
+		l.js.Release()
 	}
-	spec := e
-	changeFn := js.FuncOf(func(this js.Value, args []js.Value) any {
-		checked := args[0].Get("target").Get("checked").Bool()
-		r.dispatch(checkboxToggleMsg(spec, checked))
-		return nil
-	})
-	r.addFunc(changeFn)
-	input.Call("addEventListener", "change", changeFn)
-	label.Call("appendChild", input)
-
-	mark := doc.Call("createElement", "span")
-	mark.Set("className", "wui-checkbox-mark")
-	label.Call("appendChild", mark)
-
-	if e.Label != "" {
-		text := doc.Call("createElement", "span")
-		text.Set("textContent", " "+e.Label)
-		label.Call("appendChild", text)
+	m.listeners = nil
+	for _, k := range m.kids {
+		r.release(k)
 	}
-	return label
 }
 
-// renderCard renders <fieldset><legend>Title</legend>…</fieldset> — the
-// semantic HTML for a titled, bordered panel; the base CSS styles it to
-// match the TUI's title-in-border card.
-func (r *wasmRenderer) renderCard(e CardEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "fieldset")
-	applyStyle(n, e.Style)
-	if e.Title != "" {
-		legend := doc.Call("createElement", "legend")
-		legend.Set("textContent", e.Title)
-		n.Call("appendChild", legend)
+// propEquals compares a live DOM property with a described value.
+func propEquals(cur js.Value, want any) bool {
+	switch w := want.(type) {
+	case bool:
+		return cur.Type() == js.TypeBoolean && cur.Bool() == w
+	case string:
+		return cur.Type() == js.TypeString && cur.String() == w
 	}
-	n.Call("appendChild", r.renderEl(e.Child, doc))
-	return n
+	return false
 }
 
-func (r *wasmRenderer) renderForm(e FormEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "form")
-	applyStyle(n, e.Style)
-	for _, c := range e.Children {
-		n.Call("appendChild", r.renderEl(c, doc))
-	}
+// jsEvent adapts a DOM event to domEvent.
+type jsEvent struct{ ev js.Value }
 
-	formNode := n
-	onSubmit := e.OnSubmit
-	submit := func() {
-		if onSubmit != nil {
-			r.dispatch(onSubmit(collectFormValues(formNode)))
-		}
-	}
+func (e jsEvent) Type() string           { return e.ev.Get("type").String() }
+func (e jsEvent) Key() string            { return e.ev.Get("key").String() }
+func (e jsEvent) IsComposing() bool      { return e.ev.Get("isComposing").Truthy() }
+func (e jsEvent) DefaultPrevented() bool { return e.ev.Get("defaultPrevented").Bool() }
+func (e jsEvent) PreventDefault()        { e.ev.Call("preventDefault") }
+func (e jsEvent) TargetTag() string      { return e.ev.Get("target").Get("tagName").String() }
+func (e jsEvent) TargetType() string     { return e.ev.Get("target").Get("type").String() }
+func (e jsEvent) TargetValue() string    { return e.ev.Get("target").Get("value").String() }
+func (e jsEvent) TargetChecked() bool    { return e.ev.Get("target").Get("checked").Truthy() }
 
-	// Enter in a single-line input submits, as in the TUI. Browsers do
-	// that natively only by implicit submission, which needs a submit
-	// button or a lone text field, so an Enter press that ends without
-	// a submit event submits on keyup instead. Waiting for keyup rather
-	// than preventing the keydown avoids a double submit when the
-	// browser does submit on its own. An input's own OnSubmit calls
-	// preventDefault on the keydown and so wins.
-	enterPending := false
-	submitFn := js.FuncOf(func(this js.Value, args []js.Value) any {
-		args[0].Call("preventDefault")
-		enterPending = false
-		submit()
-		return nil
-	})
-	keyFn := js.FuncOf(func(this js.Value, args []js.Value) any {
-		ev := args[0]
-		if ev.Get("key").String() != "Enter" {
-			return nil
-		}
-		if ev.Get("type").String() == "keydown" {
-			target := ev.Get("target")
-			enterPending = !ev.Get("defaultPrevented").Bool() && !ev.Get("isComposing").Bool() &&
-				target.Get("tagName").String() == "INPUT" && target.Get("type").String() != "checkbox"
-			return nil
-		}
-		if enterPending {
-			enterPending = false
-			submit()
-		}
-		return nil
-	})
-	r.addFunc(submitFn)
-	r.addFunc(keyFn)
-	n.Call("addEventListener", "submit", submitFn)
-	n.Call("addEventListener", "keydown", keyFn)
-	n.Call("addEventListener", "keyup", keyFn)
-	return n
+func (e jsEvent) FormValues() map[string]string {
+	return collectFormValues(e.ev.Get("currentTarget"))
+}
+
+func (e jsEvent) Flag(name string) bool {
+	return e.ev.Get("currentTarget").Get(name).Truthy()
+}
+
+func (e jsEvent) SetFlag(name string, v bool) {
+	e.ev.Get("currentTarget").Set(name, v)
 }
 
 // collectFormValues gathers text-input values by id. Checkboxes are
@@ -617,75 +275,6 @@ func collectFormValues(formNode js.Value) map[string]string {
 	return values
 }
 
-func (r *wasmRenderer) renderList(e ListEl, doc js.Value) js.Value {
-	tag := "ul"
-	if e.Ordered {
-		tag = "ol"
-	}
-	n := doc.Call("createElement", tag)
-	applyStyle(n, e.Style)
-	for _, item := range e.Items {
-		li := doc.Call("createElement", "li")
-		li.Call("appendChild", r.renderEl(item, doc))
-		n.Call("appendChild", li)
-	}
-	return n
-}
-
-func (r *wasmRenderer) renderScroll(e ScrollAreaEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "div")
-	n.Get("dataset").Set("wuiScroll", r.scrollSeq)
-	r.scrollSeq++
-	css := "overflow:auto;"
-	if e.MaxHeight > 0 {
-		// MaxHeight is terminal rows, like every other vertical unit:
-		// lh is the CSS analogue, with an em fallback.
-		css += fmt.Sprintf("max-height:%dem;max-height:%dlh;", e.MaxHeight, e.MaxHeight)
-	}
-	n.Set("style", css+styleToCSS(e.Style))
-	applyClass(n, e.Style)
-	n.Call("appendChild", r.renderEl(e.Child, doc))
-	return n
-}
-
-func (r *wasmRenderer) renderLink(e LinkEl, doc js.Value) js.Value {
-	n := doc.Call("createElement", "a")
-	n.Set("textContent", e.Label)
-	n.Set("href", e.Href)
-	// Same id scheme as the TUI focus ring; keeps focus across renders.
-	n.Set("id", "link:"+e.Href)
-	applyStyle(n, e.Style)
-	return n
-}
-
-func (r *wasmRenderer) renderTable(e TableEl, doc js.Value) js.Value {
-	table := doc.Call("createElement", "table")
-	applyStyle(table, e.Style)
-
-	thead := doc.Call("createElement", "thead")
-	headRow := doc.Call("createElement", "tr")
-	for _, col := range e.Columns {
-		th := doc.Call("createElement", "th")
-		th.Set("textContent", col)
-		headRow.Call("appendChild", th)
-	}
-	thead.Call("appendChild", headRow)
-	table.Call("appendChild", thead)
-
-	tbody := doc.Call("createElement", "tbody")
-	for _, row := range e.Rows {
-		tr := doc.Call("createElement", "tr")
-		for _, cell := range row {
-			td := doc.Call("createElement", "td")
-			td.Set("textContent", cell)
-			tr.Call("appendChild", td)
-		}
-		tbody.Call("appendChild", tr)
-	}
-	table.Call("appendChild", tbody)
-	return table
-}
-
 // applyClass adds s.Class's names to n's class list.
 func applyClass(n js.Value, s Style) {
 	for _, name := range strings.Fields(s.Class) {
@@ -703,7 +292,7 @@ func applyStyle(n js.Value, s Style) {
 }
 
 // renderStatus draws (or removes) the fixed bottom status strip. It
-// lives outside #wui-root so the full-tree replace never touches it.
+// lives outside #wui-root so patching the app tree never touches it.
 func renderStatus(doc js.Value, s Status) {
 	body := doc.Get("body")
 	existing := doc.Call("getElementById", "wui-status")
@@ -762,47 +351,6 @@ func statusSide(doc js.Value, items []StatusItem, sep string, right bool) js.Val
 		n.Call("appendChild", seg)
 	}
 	return n
-}
-
-// renderResponsive emits every variant and lets CSS container queries
-// decide which one is visible. Doing the switching in CSS rather than
-// in Go means resizing the window reflows immediately, without a round
-// trip through the model — the browser counterpart of the TUI reading
-// its available width at render time.
-//
-// The wrapper is an inline-size container, so the queries measure the
-// space the element actually occupies, matching the TUI's
-// container-relative behaviour rather than the viewport.
-func (r *wasmRenderer) renderResponsive(e ResponsiveEl, doc js.Value, inRow bool) js.Value {
-	switch len(e.Variants) {
-	case 0:
-		return doc.Call("createDocumentFragment")
-	case 1:
-		r.inRow = inRow
-		return r.renderEl(e.Variants[0].Content, doc)
-	}
-
-	outerCSS, innerCSS := responsiveWrapperCSS(e.Variants[len(e.Variants)-1].MinWidth, inRow)
-	outer := doc.Call("createElement", "div")
-	outer.Set("className", "wui-responsive")
-	outer.Set("style", outerCSS)
-	n := doc.Call("createElement", "div")
-	n.Set("style", innerCSS)
-	outer.Call("appendChild", n)
-
-	seq := r.bpSeq
-	r.bpSeq++
-	style := doc.Call("createElement", "style")
-	style.Set("textContent", responsiveCSS(seq, e.Variants))
-	n.Call("appendChild", style)
-
-	for i, v := range e.Variants {
-		wrap := doc.Call("createElement", "div")
-		wrap.Set("className", responsiveClass(seq, i))
-		wrap.Call("appendChild", r.renderEl(v.Content, doc))
-		n.Call("appendChild", wrap)
-	}
-	return outer
 }
 
 // injectStylesheets appends the WithStylesheet sheets to <head>, in

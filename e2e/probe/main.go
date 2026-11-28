@@ -92,6 +92,8 @@ func (m model) View() wui.Element {
 
 		wui.Button("Click", func() wui.Msg { return clickMsg{} }, wui.WithID("click")),
 		wui.Text(fmt.Sprintf("clicks=%d", m.clicks)),
+		wui.If(m.clicks%2 == 1, wui.Text("odd-clicks")),
+		wui.Input("uncontrolled"),
 		wui.Input("text", wui.WithValue(m.text), wui.WithOnChange(func(s string) wui.Msg { return textMsg(s) })),
 		wui.Text("text="+m.text),
 		wui.TextArea("area", wui.WithAreaValue(area), wui.WithAreaRows(3),
