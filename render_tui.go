@@ -42,6 +42,11 @@ type tuiRenderer struct {
 	// see focusKeys.
 	buttonKeys focusKeys
 
+	// rendered records the input and text-area IDs drawn during the
+	// current Render, so state for controls that left the view can be
+	// dropped afterwards. Nil outside Render.
+	rendered map[string]bool
+
 	inputs map[string]*tuiInputState
 	areas  map[string]*tuiAreaState
 	zones  *zone.Manager
@@ -97,9 +102,26 @@ func newTUIRenderer(width, height int, zones *zone.Manager) *tuiRenderer {
 	}
 }
 
+// Render draws el. Afterwards it drops the editing state of inputs and
+// text areas the frame did not draw, so a control that leaves the view
+// starts fresh from its spec value when it returns, and state for
+// generated per-row IDs does not accumulate.
 func (r *tuiRenderer) Render(el Element) string {
 	r.buttonKeys = focusKeys{}
-	return r.renderEl(el)
+	r.rendered = map[string]bool{}
+	out := r.renderEl(el)
+	for id := range r.inputs {
+		if !r.rendered["input:"+id] {
+			delete(r.inputs, id)
+		}
+	}
+	for id := range r.areas {
+		if !r.rendered["area:"+id] {
+			delete(r.areas, id)
+		}
+	}
+	r.rendered = nil
+	return out
 }
 
 // focusKeys makes button focus keys unique within one view. Buttons
@@ -275,6 +297,9 @@ func focusableIDs(items []focusable) []string {
 // value last seen — i.e. when the app changed it programmatically —
 // so in-progress typing is never clobbered by re-renders.
 func (r *tuiRenderer) ensureInput(spec TextInputEl) *textinput.Model {
+	if r.rendered != nil {
+		r.rendered["input:"+spec.ID] = true
+	}
 	st, ok := r.inputs[spec.ID]
 	if !ok {
 		m := textinput.New()
@@ -514,6 +539,9 @@ func (r *tuiRenderer) renderTextArea(e TextAreaEl) string {
 // spec only when the app changed it programmatically — the same rule
 // ensureInput applies to single-line inputs.
 func (r *tuiRenderer) ensureArea(spec TextAreaEl) string {
+	if r.rendered != nil {
+		r.rendered["area:"+spec.ID] = true
+	}
 	st, ok := r.areas[spec.ID]
 	if !ok {
 		r.areas[spec.ID] = &tuiAreaState{value: spec.Value, lastSpec: spec.Value}

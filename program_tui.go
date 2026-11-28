@@ -348,11 +348,10 @@ func (a *teaAdapter) routeKeyToArea(el TextAreaEl, m tea.KeyMsg) (Model, tea.Cmd
 		// (Esc never reaches here — handleKey blurs on esc first.)
 		return a.model, nil, true
 	default:
-		if r := []rune(m.String()); len(r) == 1 {
-			next = value + string(r)
-		} else {
+		if m.Type != tea.KeyRunes || m.Alt || len(m.Runes) == 0 {
 			return a.model, nil, true
 		}
+		next = value + string(m.Runes)
 	}
 
 	if next == value {
