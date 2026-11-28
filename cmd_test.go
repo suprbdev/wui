@@ -114,12 +114,20 @@ func TestTickDelaysThenDelivers(t *testing.T) {
 
 // Every aligns to the wall clock, so it fires sooner than a full period
 // when called mid-interval — that is what keeps a clock from drifting.
+// Sleeps overshoot by scheduler latency, so the bounds allow slack.
 func TestEveryAlignsToWallClock(t *testing.T) {
+	const period, slack = 100 * time.Millisecond, 40 * time.Millisecond
 	start := time.Now()
-	msg := Every(50*time.Millisecond, func(time.Time) Msg { return msgA{} })()
+	var fired time.Time
+	msg := Every(period, func(now time.Time) Msg { fired = now; return msgA{} })()
 
-	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
-		t.Errorf("Every waited %v, want at most one 50ms period", elapsed)
+	if elapsed := time.Since(start); elapsed > period+slack {
+		t.Errorf("Every waited %v, want at most one %v period", elapsed, period)
+	}
+	if boundary := fired.Truncate(period); boundary.Before(start) {
+		t.Errorf("Every fired at %v, before the first boundary after %v", fired, start)
+	} else if late := fired.Sub(boundary); late > slack {
+		t.Errorf("Every fired %v after the boundary, want it aligned to the wall clock", late)
 	}
 	if _, isA := msg.(msgA); !isA {
 		t.Errorf("Every delivered %T, want msgA", msg)
