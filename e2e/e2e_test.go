@@ -260,7 +260,24 @@ func TestEventsDispatch(t *testing.T) {
 	waitText(t, ctx, "checked=true")
 
 	do(t, ctx, `document.getElementById("btn:submit").click()`)
-	waitText(t, ctx, "submitted=form-env=b&form-name=ada")
+	waitText(t, ctx, "submitted=form-env=b&form-name=ada&form-other=x")
+	waitText(t, ctx, "submits=1 cancels=0")
+}
+
+func TestFormButtonsAndEnter(t *testing.T) {
+	ctx := page(t, 1000)
+	do(t, ctx, `document.getElementById("btn:cancel").click()`)
+	waitText(t, ctx, "submits=0 cancels=1")
+
+	typeInto(t, ctx, "form-name", "\r")
+	waitText(t, ctx, "submits=1 cancels=1")
+
+	do(t, ctx, `window.marker = 1; document.getElementById("btn:bare").click()`)
+	typeInto(t, ctx, "bare-input", "\r")
+	time.Sleep(200 * time.Millisecond)
+	if !eval[bool](t, ctx, `window.marker === 1`) {
+		t.Fatal("a Form without OnSubmit reloaded the page")
+	}
 }
 
 func TestRenderPreservesBrowserState(t *testing.T) {

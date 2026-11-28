@@ -18,6 +18,8 @@ type model struct {
 	submitted string
 	env       string
 	checked   bool
+	cancels   int
+	submits   int
 }
 
 type clickMsg struct{}
@@ -26,6 +28,7 @@ type areaMsg string
 type submitMsg map[string]string
 type envMsg string
 type checkMsg bool
+type cancelMsg struct{}
 
 func (m model) Init() wui.Cmd { return nil }
 
@@ -41,7 +44,10 @@ func (m model) Update(msg wui.Msg) (wui.Model, wui.Cmd) {
 		m.env = string(v)
 	case checkMsg:
 		m.checked = bool(v)
+	case cancelMsg:
+		m.cancels++
 	case submitMsg:
+		m.submits++
 		keys := make([]string, 0, len(v))
 		for k := range v {
 			keys = append(keys, k)
@@ -98,9 +104,13 @@ func (m model) View() wui.Element {
 		wui.Form(func(v map[string]string) wui.Msg { return submitMsg(v) },
 			wui.Input("form-name", wui.WithValue("ada")),
 			wui.Select("form-env", wui.Options("a", "b"), "b", nil),
+			wui.Input("form-other", wui.WithValue("x")),
+			wui.Button("Cancel", func() wui.Msg { return cancelMsg{} }, wui.WithID("cancel")),
 			wui.Button("Submit", nil, wui.WithID("submit")),
 		),
 		wui.Text("submitted="+m.submitted),
+		wui.Text(fmt.Sprintf("submits=%d cancels=%d", m.submits, m.cancels)),
+		wui.Form(nil, wui.Input("bare-input"), wui.Button("Bare submit", nil, wui.WithID("bare"))),
 	)
 }
 
