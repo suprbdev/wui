@@ -94,6 +94,9 @@ func (m model) View() wui.Element {
 
 	return wui.Box(wui.Column,
 		shifting,
+		wui.BoxStyled(wui.Column, 1, wui.Style{}, wui.Text("gap-a"), wui.Text("gap-b")),
+		wui.BoxStyled(wui.Column, 1, wui.Style{},
+			wui.Text("gap-c"), wui.When(false, func() wui.Element { return wui.Text("hidden") }), wui.Text("gap-d")),
 		wui.Button("Prepend", func() wui.Msg { return prependMsg{} }, wui.WithID("prepend")),
 		wui.List(false, wui.Map(m.rows, func(_ int, r string) wui.Element {
 			return wui.Keyed(r, wui.Text("row-"+r))

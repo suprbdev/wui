@@ -628,6 +628,7 @@ func (r *tuiRenderer) resolveHeight(h int) int {
 }
 
 func (r *tuiRenderer) renderBox(e BoxEl) string {
+	children := laidOutChildren(e.Children)
 	width := r.resolveWidth(e.Style.Width)
 	height := r.resolveHeight(e.Style.Height)
 
@@ -660,12 +661,12 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		childAvail = r.availWidth() - e.Style.Padding[1] - e.Style.Padding[3] - borderCells(e.Style)
 	}
 	shareAvail := childAvail
-	if shareAvail > 0 && e.Direction == Row && len(e.Children) > 1 {
-		shareAvail = (shareAvail - e.Gap*(len(e.Children)-1)) / len(e.Children)
+	if shareAvail > 0 && e.Direction == Row && len(children) > 1 {
+		shareAvail = (shareAvail - e.Gap*(len(children)-1)) / len(children)
 	}
 	keysBefore, picksBefore := r.buttonKeys.clone(), len(r.picks)
-	parts := make([]string, 0, len(e.Children))
-	for _, c := range e.Children {
+	parts := make([]string, 0, len(children))
+	for _, c := range children {
 		w := shareAvail
 		if s, ok := styleOf(c); ok && s.Width == Fill {
 			w = childAvail
@@ -678,13 +679,13 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 	}
 
 	dir := e.Direction
-	if e.Wrap && dir == Row && innerW > 0 && !rowFits(e.Children, parts, e.Gap, innerW) {
+	if e.Wrap && dir == Row && innerW > 0 && !rowFits(children, parts, e.Gap, innerW) {
 		// The children do not fit side by side: collapse to a
 		// vertical stack, the TUI's flex-wrap. Growing children take
 		// the full width so the collapsed panes stay aligned.
 		dir = Column
 		r.buttonKeys, r.picks = keysBefore, r.picks[:picksBefore]
-		for i, c := range e.Children {
+		for i, c := range children {
 			parts[i] = r.withAvail(childAvail, func() string { return r.renderEl(c) })
 			if s, ok := styleOf(c); ok && s.Grow > 0 {
 				parts[i] = lipgloss.NewStyle().Width(innerW).Render(parts[i])
@@ -701,20 +702,21 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		if distW <= 0 {
 			distW = r.availWidth() - e.Style.Padding[1] - e.Style.Padding[3] - borderCells(e.Style)
 		}
-		distributeRow(e.Children, parts, e.Gap, distW)
+		distributeRow(children, parts, e.Gap, distW)
 		if e.Align == AlignStretch && innerH > 0 {
 			for i := range parts {
 				parts[i] = lipgloss.NewStyle().Height(innerH).Render(parts[i])
 			}
 		}
 	} else {
-		distributeColumn(e.Children, parts, e.Gap, innerH)
+		distributeColumn(children, parts, e.Gap, innerH)
 	}
 
-	if e.Gap > 0 {
+	if e.Gap > 0 && len(parts) > 1 {
 		gap := strings.Repeat(" ", e.Gap)
 		if dir == Column {
-			gap = strings.Repeat("\n", e.Gap)
+			// JoinVertical draws a part of n newlines as n+1 lines.
+			gap = strings.Repeat("\n", e.Gap-1)
 		}
 		joined := make([]string, 0, len(parts)*2-1)
 		for i, p := range parts {
@@ -793,6 +795,21 @@ func orElse(v, fallback int) int {
 		return v
 	}
 	return fallback
+}
+
+// laidOutChildren returns the children a Box lays out: everything but
+// Empty (and nil) children, which take no slot and no gap, as an empty
+// comment node is not a flex item in the browser.
+func laidOutChildren(children []Element) []Element {
+	out := children[:0:0]
+	for _, c := range children {
+		switch unkeyed(c).(type) {
+		case nil, EmptyEl:
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // flexWeight returns the flex-grow share of a Box child: its style's
