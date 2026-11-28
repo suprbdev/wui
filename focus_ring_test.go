@@ -3,6 +3,7 @@
 package wui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -173,5 +174,40 @@ func TestClickingSelectInFormCyclesWithoutSubmitting(t *testing.T) {
 	a.handleMouse(tea.MouseMsg{X: z.StartX, Y: z.StartY, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
 	if got := lastMsg(m); got != testMsg("sel=b") {
 		t.Fatalf("click on a Select dispatched %v, want it to cycle to b", got)
+	}
+}
+
+func TestPasteIntoTextArea(t *testing.T) {
+	m := newRingModel(func(ringModel) Element {
+		return TextArea("notes", WithAreaOnChange(func(s string) Msg { return testMsg(s) }))
+	})
+	a := newTrapAdapter(m)
+	a.View()
+	key(a, "tab")
+	a.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hello world"), Paste: true})
+	if got := lastMsg(m); got != testMsg("hello world") {
+		t.Fatalf("paste produced %v, want the pasted text", got)
+	}
+	a.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x"), Alt: true})
+	if got := lastMsg(m); got != testMsg("hello world") {
+		t.Errorf("alt+x inserted text: %v", got)
+	}
+}
+
+func TestInputStateIsDroppedWhenTheControlLeaves(t *testing.T) {
+	r := newTUIRenderer(40, 5, zone.New())
+	with := Box(Column, Input("q"), TextArea("t"))
+	r.Render(with)
+	in := r.ensureInput(TextInputEl{ID: "q"})
+	in.SetValue("typed")
+	r.setArea("t", "draft")
+
+	r.Render(Text("elsewhere"))
+	if len(r.inputs) != 0 || len(r.areas) != 0 {
+		t.Fatalf("state kept for controls no longer drawn: %d inputs, %d areas", len(r.inputs), len(r.areas))
+	}
+	out := r.Render(with)
+	if strings.Contains(out, "typed") || strings.Contains(out, "draft") {
+		t.Errorf("a returning control brought back stale text:\n%s", out)
 	}
 }
