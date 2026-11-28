@@ -62,7 +62,7 @@ func TestDisabledInputsAreNotFocusable(t *testing.T) {
 		Input("off", WithValue("keep"), func(e *TextInputEl) { e.Disabled = true }),
 		TextArea("area-off", AreaDisabled()),
 		Input("on"),
-	), 80)
+	), 80, nil)
 	if len(fs) != 1 || fs[0].ID != "on" {
 		t.Fatalf("focus ring = %+v, want only the enabled input", fs)
 	}
@@ -102,7 +102,7 @@ func TestIDlessControlsNeverLookFocused(t *testing.T) {
 	if st, ok := r.inputs[""]; ok && st.model.Focused() {
 		t.Error("an input without an ID is focused while nothing has focus")
 	}
-	if fs := collectFocusables(Checkbox("", "box", false, nil), 80); len(fs) != 0 {
+	if fs := collectFocusables(Checkbox("", "box", false, nil), 80, nil); len(fs) != 0 {
 		t.Errorf("checkbox without an ID joined the ring: %+v", fs)
 	}
 }
@@ -209,5 +209,31 @@ func TestInputStateIsDroppedWhenTheControlLeaves(t *testing.T) {
 	out := r.Render(with)
 	if strings.Contains(out, "typed") || strings.Contains(out, "draft") {
 		t.Errorf("a returning control brought back stale text:\n%s", out)
+	}
+}
+
+func TestTabRingFollowsTheVariantThePaneDraws(t *testing.T) {
+	m := newRingModel(func(ringModel) Element {
+		return Sidebar(
+			Responsive(
+				At(0, Button("Small", func() Msg { return testMsg("small") })),
+				At(60, Button("Big", func() Msg { return testMsg("big") })),
+			),
+			Text("main"),
+		)
+	})
+	a := newTrapAdapter(m)
+	a.renderer.Width = 100
+	out := a.View()
+	if !strings.Contains(out, "Small") {
+		t.Fatalf("the 24-cell pane should draw the Small variant:\n%s", out)
+	}
+	key(a, "tab")
+	if got := a.focus.FocusedID(); got != "btn:Small" {
+		t.Fatalf("Tab focused %q, want the drawn btn:Small", got)
+	}
+	key(a, "enter")
+	if got := lastMsg(m); got != testMsg("small") {
+		t.Fatalf("Enter dispatched %v", got)
 	}
 }

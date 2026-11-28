@@ -172,11 +172,11 @@ func TestResponsiveFocusOnlyVisibleVariant(t *testing.T) {
 		return out
 	}
 
-	got := ids(collectFocusables(tree, 100))
+	got := ids(collectFocusables(tree, 100, nil))
 	if len(got) != 1 || got[0] != "btn:wide" {
 		t.Errorf("at 100 cols focusables = %v, want just the wide button", got)
 	}
-	got = ids(collectFocusables(tree, 20))
+	got = ids(collectFocusables(tree, 20, nil))
 	if len(got) != 1 || got[0] != "btn:narrow" {
 		t.Errorf("at 20 cols focusables = %v, want just the narrow button", got)
 	}
@@ -374,7 +374,7 @@ func TestKeyedRendersChildUnchangedInTUI(t *testing.T) {
 		t.Errorf("Keyed changed TUI output:\n%q\nwant\n%q", got, want)
 	}
 	nop := func() Msg { return nil }
-	fs := collectFocusables(Box(Column, Keyed("x", Button("Go", nop))), 80)
+	fs := collectFocusables(Box(Column, Keyed("x", Button("Go", nop))), 80, nil)
 	if len(fs) != 1 || fs[0].ID != "btn:Go" {
 		t.Errorf("button inside Keyed not focusable: %+v", fs)
 	}

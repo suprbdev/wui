@@ -88,7 +88,7 @@ func TestCheckboxFocusableAndToggleMsg(t *testing.T) {
 		Checkbox("cb1", "milk", false, nil),
 		Button("Save", func() Msg { return nil }),
 	)
-	fs := collectFocusables(tree, 80)
+	fs := collectFocusables(tree, 80, nil)
 	if len(fs) != 2 {
 		t.Fatalf("want 2 focusables, got %d", len(fs))
 	}
@@ -118,7 +118,7 @@ func TestCardChildrenReachableByWalkers(t *testing.T) {
 		Input("name"),
 		Button("Go", func() Msg { return nil }),
 	))
-	fs := collectFocusables(tree, 80)
+	fs := collectFocusables(tree, 80, nil)
 	if len(fs) != 2 {
 		t.Fatalf("focusables inside Card not collected: got %d, want 2", len(fs))
 	}
