@@ -413,3 +413,19 @@ func TestKeyedRowsMoveInsteadOfRepatching(t *testing.T) {
 		t.Errorf("row order = %q", order)
 	}
 }
+
+func TestColumnGapIsOneLineAndSkipsEmpty(t *testing.T) {
+	ctx := page(t, 1000)
+	line := eval[float64](t, ctx, `byText("gap-a").getBoundingClientRect().height`)
+	space := func(a, b string) float64 {
+		return eval[float64](t, ctx, fmt.Sprintf(
+			`byText(%q).getBoundingClientRect().top - byText(%q).getBoundingClientRect().bottom`, b, a))
+	}
+	plain, withEmpty := space("gap-a", "gap-b"), space("gap-c", "gap-d")
+	if diff := plain - line; diff < -1 || diff > 1 {
+		t.Errorf("Gap:1 column leaves %.1fpx between lines %.1fpx tall, want one line", plain, line)
+	}
+	if diff := withEmpty - plain; diff < -0.5 || diff > 0.5 {
+		t.Errorf("a hidden When adds space: %.1fpx with it, %.1fpx without", withEmpty, plain)
+	}
+}
