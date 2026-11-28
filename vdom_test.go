@@ -2,6 +2,7 @@ package wui
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -172,5 +173,44 @@ func TestDescribeKeyedIsTransparent(t *testing.T) {
 	spacer := describeTree(Box(Row, Keyed("s", Spacer(2))))
 	if got := spacer.kids[0].attrs["style"]; got != spacerCSS(2, true) {
 		t.Errorf("Keyed must pass the Row context through: spacer style %q", got)
+	}
+}
+
+func TestDescribeResponsiveEmptyGapCancel(t *testing.T) {
+	r := func() Element { return Responsive(At(0, Empty()), At(30, Text("wide"))) }
+	col := describeTree(BoxStyled(Column, 2, Style{}, Text("a"), r())).kids[1]
+	if _, ok := col.attrs[watchEmptyAttr]; !ok {
+		t.Fatalf("wrapper in a gapped Column is not watched: %v", col.attrs)
+	}
+	inner := col.kids[0]
+	if _, ok := inner.kids[1].attrs[emptyVariantAttr]; !ok {
+		t.Errorf("the Empty variant is not marked: %v", inner.kids[1].attrs)
+	}
+	if _, ok := inner.kids[2].attrs[emptyVariantAttr]; ok {
+		t.Errorf("the non-empty variant is marked as empty")
+	}
+	if css := inner.kids[0].text; !strings.Contains(css, "[data-wui-empty]{margin-bottom:-2em;margin-bottom:-2lh;}") {
+		t.Errorf("missing the gap-cancel rule:\n%s", css)
+	}
+
+	for name, el := range map[string]Element{
+		"row":           BoxStyled(Row, 2, Style{}, Text("a"), r()),
+		"no gap":        BoxStyled(Column, 0, Style{}, Text("a"), r()),
+		"no empty":      BoxStyled(Column, 2, Style{}, Text("a"), Responsive(At(0, Text("n")), At(30, Text("w")))),
+		"outside a Box": Card("c", r()),
+	} {
+		var wrapper *vnode
+		v := describeTree(el)
+		for _, k := range append([]*vnode{v}, v.kids...) {
+			if k.key == "responsive" {
+				wrapper = k
+			}
+		}
+		if wrapper == nil {
+			t.Fatalf("%s: no responsive wrapper found", name)
+		}
+		if _, ok := wrapper.attrs[watchEmptyAttr]; ok {
+			t.Errorf("%s: wrapper is watched but has no Column gap to cancel", name)
+		}
 	}
 }

@@ -429,3 +429,31 @@ func TestColumnGapIsOneLineAndSkipsEmpty(t *testing.T) {
 		t.Errorf("a hidden When adds space: %.1fpx with it, %.1fpx without", withEmpty, plain)
 	}
 }
+
+func TestResponsiveEmptyPickTakesNoSlot(t *testing.T) {
+	ctx := page(t, 1000)
+	vgap := func(a, b string) float64 {
+		return eval[float64](t, ctx, fmt.Sprintf(
+			`byText(%q).getBoundingClientRect().top - byText(%q).getBoundingClientRect().bottom`, b, a))
+	}
+	near := func(got, want float64) bool { return got-want > -1 && got-want < 1 }
+	line := vgap("gap-a", "gap-b")
+
+	if !eval[bool](t, ctx, `visible("rg-wide")`) {
+		t.Fatal("wide variant not shown at 1000px")
+	}
+	wideTop := eval[float64](t, ctx, `byText("rg-wide").parentElement.getBoundingClientRect().top`)
+	aBottom := eval[float64](t, ctx, `byText("rg-a").getBoundingClientRect().bottom`)
+	if got := wideTop - aBottom; !near(got, line) {
+		t.Errorf("gap before the visible wide variant = %.1fpx, want one gap (%.1fpx)", got, line)
+	}
+
+	if err := chromedp.Do(ctx, chromedp.EmulateViewport(300, 900)); err != nil {
+		t.Fatal(err)
+	}
+	waitJS(t, ctx, `!visible("rg-wide")`)
+	time.Sleep(50 * time.Millisecond)
+	if got := vgap("rg-a", "rg-b"); !near(got, line) {
+		t.Errorf("Column: an empty Responsive pick leaves %.1fpx between its siblings, want one gap (%.1fpx)", got, line)
+	}
+}

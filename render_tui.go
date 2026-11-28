@@ -665,14 +665,20 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		shareAvail = (shareAvail - e.Gap*(len(children)-1)) / len(children)
 	}
 	keysBefore, picksBefore := r.buttonKeys.clone(), len(r.picks)
+	rendered := children
 	parts := make([]string, 0, len(children))
+	avails := make([]int, 0, len(children))
 	for _, c := range children {
 		w := shareAvail
 		if s, ok := styleOf(c); ok && s.Width == Fill {
 			w = childAvail
 		}
-		parts = append(parts, r.withAvail(w, func() string { return r.renderEl(c) }))
+		parts = append(parts, r.withAvail(w, func() string {
+			avails = append(avails, r.availWidth())
+			return r.renderEl(c)
+		}))
 	}
+	children, parts = dropEmptyPicks(rendered, parts, avails)
 	innerH := height
 	if innerH > 0 {
 		innerH -= e.Style.Padding[0] + e.Style.Padding[2] + borderCells(e.Style)
@@ -685,8 +691,15 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		// the full width so the collapsed panes stay aligned.
 		dir = Column
 		r.buttonKeys, r.picks = keysBefore, r.picks[:picksBefore]
+		parts, avails = parts[:0], avails[:0]
+		for _, c := range rendered {
+			parts = append(parts, r.withAvail(childAvail, func() string {
+				avails = append(avails, r.availWidth())
+				return r.renderEl(c)
+			}))
+		}
+		children, parts = dropEmptyPicks(rendered, parts, avails)
 		for i, c := range children {
-			parts[i] = r.withAvail(childAvail, func() string { return r.renderEl(c) })
 			if s, ok := styleOf(c); ok && s.Grow > 0 {
 				parts[i] = lipgloss.NewStyle().Width(innerW).Render(parts[i])
 			}
@@ -810,6 +823,36 @@ func laidOutChildren(children []Element) []Element {
 		out = append(out, c)
 	}
 	return out
+}
+
+// dropEmptyPicks removes the children that drew nothing because a
+// Responsive picked an empty variant at the width it was given (avails,
+// parallel to children and parts), so they take no slot and no gap,
+// like a static Empty. They are rendered first, so their picks are
+// still recorded for the focus ring.
+func dropEmptyPicks(children []Element, parts []string, avails []int) ([]Element, []string) {
+	keptC, keptP := children[:0:0], parts[:0:0]
+	for i, c := range children {
+		if pickedEmpty(c, avails[i]) {
+			continue
+		}
+		keptC = append(keptC, c)
+		keptP = append(keptP, parts[i])
+	}
+	return keptC, keptP
+}
+
+// pickedEmpty reports whether el renders as Empty at the given
+// available width, looking through Keyed and the variant a Responsive
+// picks.
+func pickedEmpty(el Element, avail int) bool {
+	switch v := unkeyed(el).(type) {
+	case nil, EmptyEl:
+		return true
+	case ResponsiveEl:
+		return pickedEmpty(v.variant(v.pickIndex(avail)), avail)
+	}
+	return false
 }
 
 // flexWeight returns the flex-grow share of a Box child: its style's
