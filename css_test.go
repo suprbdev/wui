@@ -174,3 +174,29 @@ func TestClassedAndMergeCombineClasses(t *testing.T) {
 		t.Errorf("Class must not produce inline CSS, got %q", got)
 	}
 }
+
+func TestLightThemeOverridesEveryColorVariable(t *testing.T) {
+	for _, line := range strings.Split(baseDarkCSS, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "--wui-") || !strings.Contains(line, "#") {
+			continue
+		}
+		name := line[:strings.Index(line, ":")+1]
+		if !strings.Contains(baseLightVars, name) {
+			t.Errorf("light theme does not override %s", strings.TrimSuffix(name, ":"))
+		}
+	}
+	for _, sel := range []string{`:root[data-wui-theme="light"]`, `(prefers-color-scheme: light) { :root[data-wui-theme="auto"]`} {
+		if !strings.Contains(baseCSS, sel) {
+			t.Errorf("baseCSS missing %s", sel)
+		}
+	}
+}
+
+func TestThemeString(t *testing.T) {
+	for th, want := range map[Theme]string{ThemeDark: "dark", ThemeLight: "light", ThemeAuto: "auto", Theme(9): "dark"} {
+		if got := th.String(); got != want {
+			t.Errorf("Theme(%d).String() = %q, want %q", th, got, want)
+		}
+	}
+}

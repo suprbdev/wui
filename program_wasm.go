@@ -31,6 +31,7 @@ func (p *Program) run() error {
 		doc.Get("body").Call("appendChild", root)
 	}
 	if !p.cfg.noBaseCSS {
+		doc.Get("documentElement").Get("dataset").Set("wuiTheme", p.cfg.theme.String())
 		injectBaseCSS(doc)
 	}
 	injectStylesheets(doc, p.cfg.stylesheets)
