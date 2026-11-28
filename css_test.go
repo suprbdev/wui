@@ -1,6 +1,7 @@
 package wui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -21,7 +22,7 @@ func TestStyleToCSSAttributes(t *testing.T) {
 		{"faint", NewStyle().SetFaint(true),
 			[]string{"color:color-mix(in srgb,currentColor 55%,transparent);"}, nil},
 		{"faint fg", NewStyle().SetFaint(true).Fg("9"),
-			[]string{"color:#ff0000;", "color:color-mix(in srgb,#ff0000 55%,transparent);"}, nil},
+			[]string{"color:var(--wui-ansi-9,#ff0000);", "color:color-mix(in srgb,var(--wui-ansi-9,#ff0000) 55%,transparent);"}, nil},
 		{"strike", NewStyle().SetStrike(true),
 			[]string{"text-decoration:line-through;"}, []string{"underline"}},
 		{"underline strike", NewStyle().SetStrike(true).SetUnderline(true),
@@ -32,7 +33,9 @@ func TestStyleToCSSAttributes(t *testing.T) {
 			[]string{"text-align:center;"}, nil},
 		{"align stretch", NewStyle().Aligned(AlignStretch),
 			nil, []string{"text-align"}},
-		{"ansi fg", NewStyle().Fg("6"), []string{"color:#008080;"}, nil},
+		{"ansi fg", NewStyle().Fg("6"), []string{"color:var(--wui-ansi-6,#008080);"}, nil},
+		{"ansi out of range", NewStyle().Fg("16"), []string{"color:16;"}, nil},
+		{"border rounded", NewStyle().Bordered("4"), []string{"border:1px solid var(--wui-ansi-4,#000080);border-radius:"}, nil},
 		{"css fg", NewStyle().Fg("rebeccapurple"), []string{"color:rebeccapurple;"}, nil},
 		{"fill width", NewStyle().W(Fill), []string{"width:100%;"}, nil},
 		{"place center", NewStyle().MaxW(60).PlacedX(AlignCenter),
@@ -110,5 +113,50 @@ func TestResponsiveCSSNarrowestIsFallback(t *testing.T) {
 	want := "@container (not (width >= 40ch)){.wui-bp-0-0{display:revert;}}"
 	if !strings.Contains(got, want) {
 		t.Errorf("first variant must show below its own MinWidth like pick(); got\n%s", got)
+	}
+}
+
+func TestProgressCSSRoutesColorsToVariables(t *testing.T) {
+	got := progressCSS(NewStyle().Fg("10").Bg("8").SetBold(true))
+	for _, w := range []string{
+		"--wui-progress-fill:var(--wui-ansi-10,#00ff00);",
+		"--wui-progress-track:var(--wui-ansi-8,#808080);",
+		"font-weight:bold;",
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("progress css %q missing %q", got, w)
+		}
+	}
+	if strings.Contains(got, "color:") && !strings.Contains(got, "--wui-progress") {
+		t.Errorf("progress css %q must not set color directly", got)
+	}
+}
+
+func TestBaseCSSDefinesEveryVariableItUses(t *testing.T) {
+	for i := range cssPalette {
+		v := fmt.Sprintf("--wui-ansi-%d:", i)
+		if !strings.Contains(baseCSS, v) {
+			t.Errorf("baseCSS does not define %s", v)
+		}
+	}
+	defined := map[string]bool{}
+	for _, line := range strings.Split(baseCSS, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "--wui-") {
+			defined[line[:strings.Index(line, ":")]] = true
+		}
+	}
+	optional := map[string]bool{"--wui-progress-fill": true, "--wui-progress-track": true}
+	rest := baseCSS
+	for {
+		i := strings.Index(rest, "var(--wui-")
+		if i < 0 {
+			break
+		}
+		rest = rest[i+4:]
+		name := rest[:strings.IndexAny(rest, ",)")]
+		if !defined[name] && !optional[name] {
+			t.Errorf("baseCSS uses undefined variable %s", name)
+		}
 	}
 }

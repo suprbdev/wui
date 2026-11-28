@@ -112,18 +112,36 @@ func styleToCSS(s Style) string {
 		if s.BorderColor != "" {
 			col = resolveCSSColor(s.BorderColor)
 		}
-		decl("border:1px solid %s", col)
+		decl("border:1px solid %s;border-radius:var(--wui-radius,4px)", col)
 	}
 	return b.String()
 }
 
-// resolveCSSColor translates an ANSI index 0-15 to its hex color and
-// passes any other value through as CSS.
+// resolveCSSColor translates an ANSI index 0-15 to the base
+// stylesheet's --wui-ansi-N variable, falling back to the classic hex
+// color when the variable is undefined (WithoutBaseCSS), and passes any
+// other value through as CSS.
 func resolveCSSColor(c Color) string {
 	if idx, err := strconv.Atoi(string(c)); err == nil && idx >= 0 && idx < 16 {
-		return cssPalette[idx]
+		return fmt.Sprintf("var(--wui-ansi-%d,%s)", idx, cssPalette[idx])
 	}
 	return string(c)
+}
+
+// progressCSS styles a <progress> bar. Its fill and track are browser
+// pseudo-elements that color and background-color do not reach, so FG
+// and BG are passed to the base stylesheet as the --wui-progress-fill
+// and --wui-progress-track variables instead.
+func progressCSS(s Style) string {
+	var vars string
+	if s.FG != "" {
+		vars += "--wui-progress-fill:" + resolveCSSColor(s.FG) + ";"
+	}
+	if s.BG != "" {
+		vars += "--wui-progress-track:" + resolveCSSColor(s.BG) + ";"
+	}
+	s.FG, s.BG = "", ""
+	return vars + styleToCSS(s)
 }
 
 // textAlignCSS maps a Style's Align to text-align. AlignStart and
