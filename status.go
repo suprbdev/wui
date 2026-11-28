@@ -1,6 +1,10 @@
 package wui
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
+)
 
 // StatusItem is one segment of the status line.
 type StatusItem struct {
@@ -193,7 +197,7 @@ func plainStatusLine(s Status, width int) string {
 	if inner < 1 {
 		inner = 1
 	}
-	lw, rw := runeLen(l), runeLen(r)
+	lw, rw := ansi.StringWidth(l), ansi.StringWidth(r)
 	if lw+rw+1 > inner {
 		// Not enough room for both: the right side is supplementary
 		// (help text), so drop it before truncating the left.
@@ -206,16 +210,18 @@ func plainStatusLine(s Status, width int) string {
 	return " " + l + strings.Repeat(" ", pad) + r + " "
 }
 
-func runeLen(s string) int { return len([]rune(s)) }
-
-// truncate shortens s to n runes, marking the cut with an ellipsis.
+// truncate shortens s to at most n terminal cells, marking the cut
+// with an ellipsis. It measures display width, so wide glyphs (CJK,
+// emoji) count as the two cells they occupy.
 func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
+	if n <= 0 {
+		return ""
+	}
+	if ansi.StringWidth(s) <= n {
 		return s
 	}
-	if n <= 1 {
-		return string(r[:n])
+	if n == 1 {
+		return ansi.Truncate(s, 1, "")
 	}
-	return string(r[:n-1]) + "…"
+	return ansi.Truncate(s, n, "…")
 }
