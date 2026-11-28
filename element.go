@@ -774,7 +774,7 @@ func Group(children ...Element) Element {
 	return groupOf(children)
 }
 
-// Row is shorthand for Box(Row, ...) with a one-cell gap.
+// HStack is shorthand for Box(Row, ...) with a one-cell gap.
 func HStack(children ...Element) Element {
 	return BoxStyled(Row, 1, Style{}, children...)
 }
