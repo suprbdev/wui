@@ -420,6 +420,11 @@ func (r *wasmRenderer) renderButton(e ButtonEl, doc js.Value) js.Value {
 	if e.Disabled {
 		n.Set("disabled", true)
 	}
+	if e.OnClick != nil {
+		n.Set("type", "button")
+	} else {
+		n.Set("type", "submit")
+	}
 	applyStyle(n, e.Style)
 	if e.OnClick != nil {
 		onClick := e.OnClick
@@ -544,18 +549,51 @@ func (r *wasmRenderer) renderForm(e FormEl, doc js.Value) js.Value {
 	for _, c := range e.Children {
 		n.Call("appendChild", r.renderEl(c, doc))
 	}
-	if e.OnSubmit != nil {
-		formNode := n
-		onSubmit := e.OnSubmit
-		submitFn := js.FuncOf(func(this js.Value, args []js.Value) any {
-			args[0].Call("preventDefault")
-			values := collectFormValues(formNode)
-			r.dispatch(onSubmit(values))
-			return nil
-		})
-		r.addFunc(submitFn)
-		n.Call("addEventListener", "submit", submitFn)
+
+	formNode := n
+	onSubmit := e.OnSubmit
+	submit := func() {
+		if onSubmit != nil {
+			r.dispatch(onSubmit(collectFormValues(formNode)))
+		}
 	}
+
+	// Enter in a single-line input submits, as in the TUI. Browsers do
+	// that natively only by implicit submission, which needs a submit
+	// button or a lone text field, so an Enter press that ends without
+	// a submit event submits on keyup instead. Waiting for keyup rather
+	// than preventing the keydown avoids a double submit when the
+	// browser does submit on its own. An input's own OnSubmit calls
+	// preventDefault on the keydown and so wins.
+	enterPending := false
+	submitFn := js.FuncOf(func(this js.Value, args []js.Value) any {
+		args[0].Call("preventDefault")
+		enterPending = false
+		submit()
+		return nil
+	})
+	keyFn := js.FuncOf(func(this js.Value, args []js.Value) any {
+		ev := args[0]
+		if ev.Get("key").String() != "Enter" {
+			return nil
+		}
+		if ev.Get("type").String() == "keydown" {
+			target := ev.Get("target")
+			enterPending = !ev.Get("defaultPrevented").Bool() && !ev.Get("isComposing").Bool() &&
+				target.Get("tagName").String() == "INPUT" && target.Get("type").String() != "checkbox"
+			return nil
+		}
+		if enterPending {
+			enterPending = false
+			submit()
+		}
+		return nil
+	})
+	r.addFunc(submitFn)
+	r.addFunc(keyFn)
+	n.Call("addEventListener", "submit", submitFn)
+	n.Call("addEventListener", "keydown", keyFn)
+	n.Call("addEventListener", "keyup", keyFn)
 	return n
 }
 
