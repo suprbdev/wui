@@ -24,6 +24,11 @@ jobs:
         run: GOOS=js GOARCH=wasm go vet .
       - name: Tests (race)
         run: go test -race ./...
+      - name: Browser tests
+        working-directory: e2e
+        env:
+          WUI_E2E: "1"
+        run: go test -count=1 ./...
       # Library-only release: no binaries are shipped; consumers pull the
       # module via `go get github.com/suprbdev/wui@<tag>`.
       - name: Create GitHub release
