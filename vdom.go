@@ -158,6 +158,11 @@ func (d *describer) describe(el Element) *vnode {
 		return describeSelect(e)
 	case TextAreaEl:
 		return describeTextArea(e)
+	case KeyedEl:
+		d.inRow = inRow
+		n := d.describe(e.Child)
+		n.key = "keyed:" + e.Key
+		return n
 	case nil, EmptyEl:
 		return &vnode{tag: commentTag}
 	}
@@ -380,7 +385,11 @@ func (d *describer) describeList(e ListEl) *vnode {
 	}
 	n := styled(&vnode{tag: tag}, "", e.Style)
 	for _, item := range e.Items {
-		n.kids = append(n.kids, &vnode{tag: "li", kids: []*vnode{d.describe(orEmpty(item))}})
+		li := &vnode{tag: "li", kids: []*vnode{d.describe(orEmpty(item))}}
+		if k, ok := item.(KeyedEl); ok {
+			li.key = "keyed:" + k.Key
+		}
+		n.kids = append(n.kids, li)
 	}
 	return n
 }

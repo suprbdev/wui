@@ -366,3 +366,16 @@ func TestMaxHeightCaps(t *testing.T) {
 		t.Fatalf("MaxHeight 10 rendered %d rows", got)
 	}
 }
+
+func TestKeyedRendersChildUnchangedInTUI(t *testing.T) {
+	plain := Box(Row, Text("left"), Flex(), Text("right"))
+	keyed := Box(Row, Keyed("a", Text("left")), Keyed("f", Flex()), Keyed("b", Text("right")))
+	if got, want := renderAt(keyed, 30, 3), renderAt(plain, 30, 3); got != want {
+		t.Errorf("Keyed changed TUI output:\n%q\nwant\n%q", got, want)
+	}
+	nop := func() Msg { return nil }
+	fs := collectFocusables(Box(Column, Keyed("x", Button("Go", nop))), 80)
+	if len(fs) != 1 || fs[0].ID != "btn:Go" {
+		t.Errorf("button inside Keyed not focusable: %+v", fs)
+	}
+}

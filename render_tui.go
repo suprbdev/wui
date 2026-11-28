@@ -159,27 +159,19 @@ func collectFocusables(el Element, width int) []focusable {
 		case LinkEl:
 			id := "link:" + v.Href
 			out = append(out, focusable{ID: id, Activate: func() Msg { return ClickMsg{TargetID: v.Href} }})
-		case CardEl:
-			walk(v.Child, form)
-		case BoxEl:
-			for _, c := range v.Children {
-				walk(c, form)
-			}
 		case FormEl:
 			f := v
 			for _, c := range v.Children {
 				walk(c, &f)
 			}
-		case ListEl:
-			for _, c := range v.Items {
-				walk(c, form)
-			}
-		case ScrollAreaEl:
-			walk(v.Child, form)
 		case ResponsiveEl:
 			// Only the variant that actually draws is focusable, so
 			// Tab never lands on a control hidden at this width.
 			walk(v.pick(width), form)
+		default:
+			for _, c := range Children(e) {
+				walk(c, form)
+			}
 		}
 	}
 	walk(el, nil)
@@ -217,22 +209,10 @@ func (r *tuiRenderer) formValues(form FormEl) map[string]string {
 			if v.ID != "" {
 				values[v.ID] = v.Value
 			}
-		case BoxEl:
-			for _, c := range v.Children {
+		default:
+			for _, c := range Children(e) {
 				walk(c)
 			}
-		case FormEl:
-			for _, c := range v.Children {
-				walk(c)
-			}
-		case ListEl:
-			for _, c := range v.Items {
-				walk(c)
-			}
-		case ScrollAreaEl:
-			walk(v.Child)
-		case CardEl:
-			walk(v.Child)
 		}
 	}
 	for _, c := range form.Children {
@@ -358,6 +338,8 @@ func (r *tuiRenderer) renderEl(el Element) string {
 		return r.renderTextArea(e)
 	case ResponsiveEl:
 		return r.renderEl(e.pick(r.availWidth()))
+	case KeyedEl:
+		return r.renderEl(e.Child)
 	default:
 		return ""
 	}
@@ -740,7 +722,7 @@ func orElse(v, fallback int) int {
 // flexWeight returns the flex-grow share of a Box child: its style's
 // Grow, with a zero-size (Flex) spacer defaulting to one share.
 func flexWeight(c Element) int {
-	if sp, ok := c.(SpacerEl); ok && sp.Size <= 0 {
+	if sp, ok := unkeyed(c).(SpacerEl); ok && sp.Size <= 0 {
 		return 1
 	}
 	if s, ok := styleOf(c); ok && s.Grow > 0 {
@@ -809,7 +791,7 @@ func distributeRow(children []Element, parts []string, gap, width int) {
 		if share <= 0 {
 			continue
 		}
-		if _, isSpacer := c.(SpacerEl); isSpacer {
+		if _, isSpacer := unkeyed(c).(SpacerEl); isSpacer {
 			parts[i] = strings.Repeat(" ", share)
 			continue
 		}
@@ -863,7 +845,7 @@ func distributeColumn(children []Element, parts []string, gap, height int) {
 		if share <= 0 {
 			continue
 		}
-		if _, isSpacer := c.(SpacerEl); isSpacer {
+		if _, isSpacer := unkeyed(c).(SpacerEl); isSpacer {
 			// A part occupies lipgloss.Height lines once joined; an
 			// n-line spacer is n-1 newlines.
 			parts[i] = strings.Repeat("\n", lipgloss.Height(parts[i])+share-1)

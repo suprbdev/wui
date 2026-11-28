@@ -20,6 +20,7 @@ type model struct {
 	checked   bool
 	cancels   int
 	submits   int
+	rows      []string
 }
 
 type clickMsg struct{}
@@ -29,6 +30,7 @@ type submitMsg map[string]string
 type envMsg string
 type checkMsg bool
 type cancelMsg struct{}
+type prependMsg struct{}
 
 func (m model) Init() wui.Cmd { return nil }
 
@@ -46,6 +48,8 @@ func (m model) Update(msg wui.Msg) (wui.Model, wui.Cmd) {
 		m.checked = bool(v)
 	case cancelMsg:
 		m.cancels++
+	case prependMsg:
+		m.rows = append([]string{fmt.Sprintf("r%d", len(m.rows)+1)}, m.rows...)
 	case submitMsg:
 		m.submits++
 		keys := make([]string, 0, len(v))
@@ -90,6 +94,10 @@ func (m model) View() wui.Element {
 
 	return wui.Box(wui.Column,
 		shifting,
+		wui.Button("Prepend", func() wui.Msg { return prependMsg{} }, wui.WithID("prepend")),
+		wui.List(false, wui.Map(m.rows, func(_ int, r string) wui.Element {
+			return wui.Keyed(r, wui.Text("row-"+r))
+		})...),
 		wui.Responsive(wui.At(0, wui.Text("resp-narrow")), wui.At(60, wui.Text("resp-wide"))),
 		wui.Box(wui.Row,
 			wui.Text("[row]"),
@@ -132,7 +140,7 @@ func (m model) View() wui.Element {
 
 func main() {
 	sheet := wui.WithStylesheet(`.probe-class { color: rgb(1, 2, 3); } :root { --wui-accent: rgb(4, 5, 6); }`)
-	if err := wui.NewProgram(model{env: "dev"}, sheet).Run(); err != nil {
+	if err := wui.NewProgram(model{env: "dev", rows: []string{"r2", "r1"}}, sheet).Run(); err != nil {
 		panic(err)
 	}
 }
