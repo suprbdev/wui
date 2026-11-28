@@ -72,7 +72,7 @@ func findChrome() string {
 
 const indexHTML = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>wui e2e</title></head>
-<body><script src="wasm_exec.js"></script><script>
+<body><div id="wui-root">Loading…</div><script src="wasm_exec.js"></script><script>
 const go = new Go();
 WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject).then(r => go.run(r.instance));
 </script></body></html>`
@@ -359,5 +359,22 @@ func TestRenderPatchesInsteadOfReplacing(t *testing.T) {
 	}
 	if got := eval[string](t, ctx, `document.getElementById("uncontrolled").value`); got != "kept" {
 		t.Errorf("input lost its typed value when the If above it turned off: %q", got)
+	}
+}
+
+func TestInsertedSiblingsKeepStatefulNodes(t *testing.T) {
+	ctx := page(t, 1000)
+	if eval[bool](t, ctx, `document.getElementById("wui-root").textContent.includes("Loading…")`) {
+		t.Error("host placeholder inside #wui-root survived the first render")
+	}
+	for _, id := range []string{"after-banner", "boxed-input", "in-card"} {
+		typeInto(t, ctx, id, "typed-"+id)
+	}
+	do(t, ctx, `document.getElementById("btn:click").click()`)
+	waitText(t, ctx, "banner-shown")
+	for _, id := range []string{"after-banner", "boxed-input", "in-card"} {
+		if got := eval[string](t, ctx, fmt.Sprintf("document.getElementById(%q).value", id)); got != "typed-"+id {
+			t.Errorf("%s lost its typed value when a sibling was inserted before it: %q", id, got)
+		}
 	}
 }

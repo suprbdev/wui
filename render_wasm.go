@@ -56,6 +56,7 @@ func (r *wasmRenderer) Render(el Element) {
 
 	v := describeTree(el)
 	if r.tree == nil {
+		r.root.Set("textContent", "")
 		r.tree = r.create(v)
 		r.root.Call("appendChild", r.tree.dom)
 	} else {
@@ -159,23 +160,100 @@ func (r *wasmRenderer) patch(m *mounted, v *vnode) *mounted {
 	return m
 }
 
-// patchKids patches m's children positionally against want, appending
-// and removing nodes at the end as the count changes.
+// patchKids patches m's children toward want. A keyed vnode reuses
+// the old child with the same key wherever it was; an unkeyed one reuses
+// the first remaining unkeyed child with the same tag, and is created
+// fresh when there is none (a different tag could only be replaced, and
+// taking it would rob a later sibling of its match). Inserting or
+// removing a sibling
+// therefore does not tear down the stateful nodes after it. Children
+// that moved are reordered in the DOM, and leftovers are removed.
 func (r *wasmRenderer) patchKids(m *mounted, want []*vnode) {
-	common := min(len(m.kids), len(want))
-	for i := 0; i < common; i++ {
-		m.kids[i] = r.patch(m.kids[i], want[i])
+	if sameShape(m.kids, want) {
+		for i, v := range want {
+			m.kids[i] = r.patch(m.kids[i], v)
+		}
+		return
 	}
-	for _, k := range m.kids[common:] {
-		k.dom.Call("remove")
-		r.release(k)
+
+	keyed := map[string]*mounted{}
+	var unkeyed []*mounted
+	for _, k := range m.kids {
+		if k.v.key != "" {
+			if _, dup := keyed[k.v.key]; !dup {
+				keyed[k.v.key] = k
+				continue
+			}
+		}
+		unkeyed = append(unkeyed, k)
 	}
-	m.kids = m.kids[:common]
-	for _, v := range want[common:] {
-		k := r.create(v)
-		m.dom.Call("appendChild", k.dom)
-		m.kids = append(m.kids, k)
+	takeUnkeyed := func(tag string) *mounted {
+		for i, k := range unkeyed {
+			if k != nil && k.v.tag == tag {
+				unkeyed[i] = nil
+				return k
+			}
+		}
+		return nil
 	}
+
+	next := make([]*mounted, len(want))
+	for i, v := range want {
+		var old *mounted
+		if v.key != "" {
+			if k, ok := keyed[v.key]; ok {
+				old = k
+				delete(keyed, v.key)
+			}
+		} else {
+			old = takeUnkeyed(v.tag)
+		}
+		if old == nil {
+			next[i] = r.create(v)
+			continue
+		}
+		next[i] = r.patch(old, v)
+	}
+
+	for _, k := range keyed {
+		r.unmount(k)
+	}
+	for _, k := range unkeyed {
+		if k != nil {
+			r.unmount(k)
+		}
+	}
+
+	nodes := m.dom.Get("childNodes")
+	for i, k := range next {
+		cur := nodes.Index(i)
+		if cur.IsUndefined() || cur.IsNull() {
+			m.dom.Call("appendChild", k.dom)
+		} else if !cur.Equal(k.dom) {
+			m.dom.Call("insertBefore", k.dom, cur)
+		}
+	}
+	m.kids = next
+}
+
+// sameShape reports whether want pairs with kids one to one by
+// position: same length, and the same tag and key at every index.
+func sameShape(kids []*mounted, want []*vnode) bool {
+	if len(kids) != len(want) {
+		return false
+	}
+	for i, k := range kids {
+		if k.v.tag != want[i].tag || k.v.key != want[i].key {
+			return false
+		}
+	}
+	return true
+}
+
+// unmount removes m from the DOM and releases it.
+func (r *wasmRenderer) unmount(m *mounted) {
+	m.dom.Call("remove")
+	r.release(m)
 }
 
 // listen points m's listeners at the handlers in on, registering a DOM
@@ -209,11 +287,15 @@ func (r *wasmRenderer) listen(m *mounted, on map[string]vhandler) {
 	}
 }
 
-// release frees the js.Funcs of m and everything under it. It is safe
-// while one of them is running: the node is already out of the tree.
+// release frees the js.Funcs of m and everything under it. Listeners
+// are removed before their js.Func is released: an event still
+// propagating through the detached nodes (a keydown whose handler
+// removed its own form) then skips them instead of calling a released
+// function.
 func (r *wasmRenderer) release(m *mounted) {
-	for _, l := range m.listeners {
+	for typ, l := range m.listeners {
 		l.fn = nil
+		m.dom.Call("removeEventListener", typ, l.js)
 		l.js.Release()
 	}
 	m.listeners = nil

@@ -112,7 +112,7 @@ func (d *describer) describe(el Element) *vnode {
 	case CardEl:
 		n := styled(&vnode{tag: "fieldset"}, "", e.Style)
 		if e.Title != "" {
-			n.kids = append(n.kids, &vnode{tag: "legend", text: e.Title})
+			n.kids = append(n.kids, &vnode{tag: "legend", key: "legend", text: e.Title})
 		}
 		n.kids = append(n.kids, d.describe(orEmpty(e.Child)))
 		return n
@@ -129,7 +129,7 @@ func (d *describer) describe(el Element) *vnode {
 		n.kids = []*vnode{d.describe(orEmpty(e.Child))}
 		return n
 	case LinkEl:
-		n := styled(&vnode{tag: "a", text: e.Label}, "", e.Style)
+		n := styled(&vnode{tag: "a", key: "link:" + e.Href, text: e.Label}, "", e.Style)
 		n.attrs["href"] = e.Href
 		n.attrs["id"] = "link:" + e.Href
 		return n
