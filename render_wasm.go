@@ -4,19 +4,8 @@ package wui
 
 import (
 	"fmt"
-	"strconv"
-	"strings"
 	"syscall/js"
 )
-
-// ansiPalette maps ANSI color indices 0-15 to hex colors for use in
-// CSS, since ANSI indices are meaningless to the browser.
-var ansiPalette = [16]string{
-	"#000000", "#800000", "#008000", "#808000",
-	"#000080", "#800080", "#008080", "#c0c0c0",
-	"#808080", "#ff0000", "#00ff00", "#ffff00",
-	"#0000ff", "#ff00ff", "#00ffff", "#ffffff",
-}
 
 // wasmRenderer performs a full-replace render of an Element tree into
 // a root DOM node. v1 does no VDOM diffing: each render clears and
@@ -44,6 +33,11 @@ type wasmRenderer struct {
 	// unique breakpoint class names. Reset at the start of Render so
 	// the names stay stable frame to frame.
 	bpSeq int
+
+	// inRow reports whether the element about to be rendered is a
+	// direct child of a Row Box. renderBox sets it before each child
+	// and renderEl consumes it, so it never leaks to grandchildren.
+	inRow bool
 }
 
 func newWASMRenderer(root js.Value, dispatch func(Msg)) *wasmRenderer {
@@ -100,6 +94,8 @@ func (r *wasmRenderer) addFunc(f js.Func) js.Func {
 }
 
 func (r *wasmRenderer) renderEl(el Element, doc js.Value) js.Value {
+	inRow := r.inRow
+	r.inRow = false
 	switch e := el.(type) {
 	case TextEl:
 		return r.renderText(e, doc)
@@ -128,9 +124,9 @@ func (r *wasmRenderer) renderEl(el Element, doc js.Value) js.Value {
 		// callers uniform without affecting layout.
 		return doc.Call("createDocumentFragment")
 	case ResponsiveEl:
-		return r.renderResponsive(e, doc)
+		return r.renderResponsive(e, doc, inRow)
 	case SpacerEl:
-		return r.renderSpacer(e, doc)
+		return r.renderSpacer(e, doc, inRow)
 	case DividerEl:
 		return r.renderDivider(e, doc)
 	case ProgressEl:
@@ -146,19 +142,12 @@ func (r *wasmRenderer) renderEl(el Element, doc js.Value) js.Value {
 	}
 }
 
-// renderSpacer emits fixed blank space, or a flex:1 stretch when Size is
-// zero — the CSS analogue of the TUI's leftover-width distribution.
-func (r *wasmRenderer) renderSpacer(e SpacerEl, doc js.Value) js.Value {
+// renderSpacer emits fixed blank space along the parent Box's main
+// axis, or a flex:1 stretch when Size is zero — the CSS analogue of the
+// TUI's leftover-width distribution.
+func (r *wasmRenderer) renderSpacer(e SpacerEl, doc js.Value, inRow bool) js.Value {
 	n := doc.Call("createElement", "span")
-	if e.Size <= 0 {
-		n.Set("style", "flex:1 1 auto;")
-		return n
-	}
-	// Size is cells: ch horizontally and lh vertically, matching how
-	// every other dimension crosses over. flex-basis covers whichever
-	// axis the parent Box runs along.
-	n.Set("style", fmt.Sprintf(
-		"flex:0 0 auto;width:%dch;height:%dem;height:%dlh;", e.Size, e.Size, e.Size))
+	n.Set("style", spacerCSS(e.Size, inRow))
 	return n
 }
 
@@ -315,6 +304,7 @@ func (r *wasmRenderer) renderBox(e BoxEl, doc js.Value) js.Value {
 	}
 	n.Set("style", css+styleToCSS(e.Style))
 	for _, c := range e.Children {
+		r.inRow = e.Direction == Row
 		n.Call("appendChild", r.renderEl(c, doc))
 	}
 	return n
@@ -556,122 +546,6 @@ func applyStyle(n js.Value, s Style) {
 	if css != "" {
 		existing := n.Get("style").Get("cssText").String()
 		n.Set("style", existing+css)
-	}
-}
-
-func styleToCSS(s Style) string {
-	var parts []string
-	if s.FG != "" {
-		parts = append(parts, "color:"+resolveCSSColor(s.FG))
-	}
-	if s.BG != "" {
-		parts = append(parts, "background-color:"+resolveCSSColor(s.BG))
-	}
-	if s.Bold {
-		parts = append(parts, "font-weight:bold")
-	}
-	if s.Italic {
-		parts = append(parts, "font-style:italic")
-	}
-	if s.Underline {
-		parts = append(parts, "text-decoration:underline")
-	}
-	// Sizing units mirror terminal cells: ch horizontally, lh (line
-	// height) vertically with an em fallback for older browsers.
-	if s.Width > 0 {
-		parts = append(parts, fmt.Sprintf("width:%dch", s.Width))
-	} else if s.Width == Fill {
-		parts = append(parts, "width:100%;box-sizing:border-box;align-self:stretch")
-	}
-	if s.Height > 0 {
-		parts = append(parts, fmt.Sprintf("height:%dem;height:%dlh", s.Height, s.Height))
-	} else if s.Height == Fill {
-		// #wui-root is a flex column, so growing is how a top-level
-		// element takes the whole viewport; min-height:0 lets nested
-		// scroll areas shrink inside it.
-		parts = append(parts, "flex:1 1 auto;min-height:0")
-	}
-	if s.Grow > 0 {
-		parts = append(parts, fmt.Sprintf("flex-grow:%d;min-width:0", s.Grow))
-	}
-	if s.MinWidth > 0 {
-		parts = append(parts, fmt.Sprintf("min-width:%dch", s.MinWidth))
-	}
-	if s.MaxWidth > 0 {
-		parts = append(parts, fmt.Sprintf("max-width:%dch;box-sizing:border-box", s.MaxWidth))
-	}
-	if s.MaxHeight > 0 {
-		parts = append(parts, fmt.Sprintf("max-height:%dem;max-height:%dlh", s.MaxHeight, s.MaxHeight))
-	}
-	if s.Padding != [4]int{} {
-		parts = append(parts, fmt.Sprintf("padding:%dem %dch %dem %dch",
-			s.Padding[0], s.Padding[1], s.Padding[2], s.Padding[3]))
-		parts = append(parts, fmt.Sprintf("padding:%dlh %dch %dlh %dch",
-			s.Padding[0], s.Padding[1], s.Padding[2], s.Padding[3]))
-	}
-	if s.Margin != [4]int{} {
-		parts = append(parts, fmt.Sprintf("margin:%dem %dch %dem %dch",
-			s.Margin[0], s.Margin[1], s.Margin[2], s.Margin[3]))
-		parts = append(parts, fmt.Sprintf("margin:%dlh %dch %dlh %dch",
-			s.Margin[0], s.Margin[1], s.Margin[2], s.Margin[3]))
-	}
-	// Auto margins place a capped block in the space it did not use.
-	// They come after the margin shorthand so an explicit Margin sets
-	// the vertical gaps without overriding the horizontal placement.
-	if s.MaxWidth > 0 {
-		switch s.PlaceX {
-		case AlignCenter:
-			parts = append(parts, "margin-left:auto;margin-right:auto")
-		case AlignEnd:
-			parts = append(parts, "margin-left:auto;margin-right:0")
-		}
-	}
-	if s.Border {
-		col := "currentColor"
-		if s.BorderColor != "" {
-			col = resolveCSSColor(s.BorderColor)
-		}
-		parts = append(parts, "border:1px solid "+col)
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return strings.Join(parts, ";") + ";"
-}
-
-func resolveCSSColor(c Color) string {
-	if idx, err := strconv.Atoi(string(c)); err == nil && idx >= 0 && idx < 16 {
-		return ansiPalette[idx]
-	}
-	return string(c)
-}
-
-// alignItemsCSS maps Align to a CSS align-items value. AlignStart must
-// be emitted explicitly: the CSS default is stretch, but the TUI joins
-// children at their natural size, so flex-start is the parity default.
-func alignItemsCSS(a Align) string {
-	switch a {
-	case AlignCenter:
-		return "center"
-	case AlignEnd:
-		return "flex-end"
-	case AlignStretch:
-		return "stretch"
-	default:
-		return "flex-start"
-	}
-}
-
-// justifyContentCSS maps a Box's Justify to justify-content. The
-// zero value emits nothing — flex-start is already the CSS default.
-func justifyContentCSS(a Align) string {
-	switch a {
-	case AlignCenter:
-		return "center"
-	case AlignEnd:
-		return "flex-end"
-	default:
-		return ""
 	}
 }
 
@@ -923,55 +797,39 @@ func statusSide(doc js.Value, items []StatusItem, sep string, right bool) js.Val
 // trip through the model — the browser counterpart of the TUI reading
 // its available width at render time.
 //
-// The wrapper establishes an inline-size container, so the queries
-// measure the space the element actually occupies, matching the TUI's
+// The wrapper is an inline-size container, so the queries measure the
+// space the element actually occupies, matching the TUI's
 // container-relative behaviour rather than the viewport.
-func (r *wasmRenderer) renderResponsive(e ResponsiveEl, doc js.Value) js.Value {
+func (r *wasmRenderer) renderResponsive(e ResponsiveEl, doc js.Value, inRow bool) js.Value {
+	switch len(e.Variants) {
+	case 0:
+		return doc.Call("createDocumentFragment")
+	case 1:
+		r.inRow = inRow
+		return r.renderEl(e.Variants[0].Content, doc)
+	}
+
+	outerCSS, innerCSS := responsiveWrapperCSS(e.Variants[len(e.Variants)-1].MinWidth, inRow)
+	outer := doc.Call("createElement", "div")
+	outer.Set("className", "wui-responsive")
+	outer.Set("style", outerCSS)
 	n := doc.Call("createElement", "div")
-	n.Set("style", "container-type:inline-size;display:contents;")
-	if len(e.Variants) == 0 {
-		return n
-	}
+	n.Set("style", innerCSS)
+	outer.Call("appendChild", n)
 
-	// Variants are sorted ascending; each is visible from its own
-	// MinWidth up to the next one, and the last stays visible above.
-	// Widths are in ch so they mean the same thing as TUI cells.
-	var css strings.Builder
-	cls := make([]string, len(e.Variants))
-	for i, v := range e.Variants {
-		cls[i] = fmt.Sprintf("wui-bp-%d-%d", r.bpSeq, i)
-		upper := 0
-		if i+1 < len(e.Variants) {
-			upper = e.Variants[i+1].MinWidth
-		}
-		// Hidden by default, revealed only inside its own band, so
-		// exactly one variant shows at any width.
-		fmt.Fprintf(&css, ".%s{display:none;}", cls[i])
-		switch {
-		case v.MinWidth <= 0 && upper > 0:
-			fmt.Fprintf(&css, "@container (max-width:%dch){.%s{display:revert;}}", upper-1, cls[i])
-		case upper > 0:
-			fmt.Fprintf(&css, "@container (min-width:%dch) and (max-width:%dch){.%s{display:revert;}}",
-				v.MinWidth, upper-1, cls[i])
-		case v.MinWidth <= 0:
-			fmt.Fprintf(&css, ".%s{display:revert;}", cls[i])
-		default:
-			fmt.Fprintf(&css, "@container (min-width:%dch){.%s{display:revert;}}", v.MinWidth, cls[i])
-		}
-	}
+	seq := r.bpSeq
 	r.bpSeq++
-
 	style := doc.Call("createElement", "style")
-	style.Set("textContent", css.String())
+	style.Set("textContent", responsiveCSS(seq, e.Variants))
 	n.Call("appendChild", style)
 
 	for i, v := range e.Variants {
 		wrap := doc.Call("createElement", "div")
-		wrap.Set("className", cls[i])
+		wrap.Set("className", responsiveClass(seq, i))
 		wrap.Call("appendChild", r.renderEl(v.Content, doc))
 		n.Call("appendChild", wrap)
 	}
-	return n
+	return outer
 }
 
 // injectBaseCSS appends the default stylesheet to <head>, once.
