@@ -38,6 +38,11 @@ type wasmRenderer struct {
 	// direct child of a Row Box. renderBox sets it before each child
 	// and renderEl consumes it, so it never leaks to grandchildren.
 	inRow bool
+
+	// scrollSeq numbers ScrollAreas in render order. With an unchanged
+	// tree shape the same area gets the same number every frame, which
+	// is what lets Render carry scroll offsets across the replace.
+	scrollSeq int
 }
 
 func newWASMRenderer(root js.Value, dispatch func(Msg)) *wasmRenderer {
@@ -52,24 +57,121 @@ func (r *wasmRenderer) Render(el Element) {
 	doc := js.Global().Get("document")
 
 	activeID := ""
+	var sel *selection
 	if active := doc.Get("activeElement"); !active.IsNull() && !active.IsUndefined() {
 		activeID = active.Get("id").String()
+		sel = saveSelection(active)
 	}
 	r.prevValues = r.collectInputValues(doc)
+	scrolls := r.collectScrollOffsets()
 
 	for _, f := range r.funcs {
 		f.Release()
 	}
 	r.funcs = r.funcs[:0]
 	r.bpSeq = 0
+	r.scrollSeq = 0
 
 	r.root.Set("innerHTML", "")
 	node := r.renderEl(el, doc)
 	r.root.Call("appendChild", node)
 
+	r.restoreScrollOffsets(scrolls)
 	if activeID != "" {
 		if el := doc.Call("getElementById", activeID); !el.IsNull() {
-			el.Call("focus")
+			el.Call("focus", map[string]any{"preventScroll": true})
+			sel.restore(el)
+		}
+	}
+}
+
+// selection is a text control's caret or selected range, saved across
+// the full-tree replace: assigning value to the recreated control would
+// otherwise put the caret at the end of the text after every keystroke.
+type selection struct {
+	start, end int
+	direction  string
+	value      string
+}
+
+// saveSelection captures n's selection, or returns nil when n is not a
+// text control with one (checkboxes, buttons, email inputs).
+func saveSelection(n js.Value) *selection {
+	switch n.Get("tagName").String() {
+	case "INPUT", "TEXTAREA":
+	default:
+		return nil
+	}
+	start := n.Get("selectionStart")
+	if start.IsNull() || start.IsUndefined() {
+		return nil
+	}
+	return &selection{
+		start:     start.Int(),
+		end:       n.Get("selectionEnd").Int(),
+		direction: n.Get("selectionDirection").String(),
+		value:     n.Get("value").String(),
+	}
+}
+
+// restore reapplies the selection when n still holds the text it was
+// taken from. A value the app replaced keeps the browser's default
+// caret, since the old offsets no longer mean anything.
+func (s *selection) restore(n js.Value) {
+	if s == nil || n.Get("value").String() != s.value {
+		return
+	}
+	n.Call("setSelectionRange", s.start, s.end, s.direction)
+}
+
+// scrollOffset is a scroll container's position, saved across the
+// full-tree replace.
+type scrollOffset struct{ top, left float64 }
+
+// scrollKeySelector matches the scroll containers whose position
+// survives a render: ScrollAreas, keyed by their render-order number,
+// and textareas, keyed by id.
+const scrollKeySelector = `[data-wui-scroll], textarea[id]`
+
+// scrollKey identifies a scroll container from scrollKeySelector.
+func scrollKey(n js.Value) string {
+	if k := n.Get("dataset").Get("wuiScroll"); !k.IsUndefined() {
+		return "scroll:" + k.String()
+	}
+	return "id:" + n.Get("id").String()
+}
+
+// collectScrollOffsets snapshots every scrolled container before the
+// replace recreates it at offset zero.
+func (r *wasmRenderer) collectScrollOffsets() map[string]scrollOffset {
+	nodes := r.root.Call("querySelectorAll", scrollKeySelector)
+	var out map[string]scrollOffset
+	for i, n := 0, nodes.Get("length").Int(); i < n; i++ {
+		node := nodes.Call("item", i)
+		top, left := node.Get("scrollTop").Float(), node.Get("scrollLeft").Float()
+		if top == 0 && left == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]scrollOffset)
+		}
+		out[scrollKey(node)] = scrollOffset{top, left}
+	}
+	return out
+}
+
+// restoreScrollOffsets reapplies offsets saved by collectScrollOffsets
+// to the matching containers of the new tree.
+func (r *wasmRenderer) restoreScrollOffsets(saved map[string]scrollOffset) {
+	if len(saved) == 0 {
+		return
+	}
+	nodes := r.root.Call("querySelectorAll", scrollKeySelector)
+	for i, n := 0, nodes.Get("length").Int(); i < n; i++ {
+		node := nodes.Call("item", i)
+		if off, ok := saved[scrollKey(node)]; ok {
+			node.Set("scrollTop", off.top)
+			node.Set("scrollLeft", off.left)
 		}
 	}
 }
@@ -492,6 +594,8 @@ func (r *wasmRenderer) renderList(e ListEl, doc js.Value) js.Value {
 
 func (r *wasmRenderer) renderScroll(e ScrollAreaEl, doc js.Value) js.Value {
 	n := doc.Call("createElement", "div")
+	n.Get("dataset").Set("wuiScroll", r.scrollSeq)
+	r.scrollSeq++
 	css := "overflow:auto;"
 	if e.MaxHeight > 0 {
 		// MaxHeight is terminal rows, like every other vertical unit:
