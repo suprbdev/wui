@@ -93,7 +93,7 @@ func (b Binding) MatchesKey(key string) bool {
 	return b.Matches(KeyMsg{Key: key})
 }
 
-// Keys returns the key names the binding matches.
+// KeyNames returns the key names the binding matches.
 func (b Binding) KeyNames() []string {
 	out := make([]string, len(b.keys))
 	copy(out, b.keys)

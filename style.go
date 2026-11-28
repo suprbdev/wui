@@ -17,7 +17,7 @@ const Fill = -1
 // The zero Style is "no styling". Build styles by composition rather
 // than by filling the struct literal by hand:
 //
-//	wui.NewStyle().Bold().FG("6").Pad(1, 2)
+//	wui.NewStyle().SetBold(true).Fg("6").Pad(1, 2)
 type Style struct {
 	FG          Color
 	BG          Color
@@ -69,19 +69,19 @@ type Style struct {
 // NewStyle returns the zero Style, as the head of a builder chain.
 func NewStyle() Style { return Style{} }
 
-// Bold returns a copy with bold set.
+// SetBold returns a copy with bold set.
 func (s Style) SetBold(v bool) Style { s.Bold = v; return s }
 
-// Italic returns a copy with italic set.
+// SetItalic returns a copy with italic set.
 func (s Style) SetItalic(v bool) Style { s.Italic = v; return s }
 
-// Underline returns a copy with underline set.
+// SetUnderline returns a copy with underline set.
 func (s Style) SetUnderline(v bool) Style { s.Underline = v; return s }
 
-// Faint returns a copy with faint (dim) set.
+// SetFaint returns a copy with faint (dim) set.
 func (s Style) SetFaint(v bool) Style { s.Faint = v; return s }
 
-// Strike returns a copy with strikethrough set.
+// SetStrike returns a copy with strikethrough set.
 func (s Style) SetStrike(v bool) Style { s.Strike = v; return s }
 
 // Fg returns a copy with the foreground color set.
