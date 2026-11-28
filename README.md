@@ -1023,6 +1023,7 @@ The WASM binary includes none of the charmbracelet packages. The TUI binary incl
 
 ## Limitations (v1)
 
+- **Responsive in a browser Row reserves its widest breakpoint** — the browser picks a variant with container queries, which need a box whose width does not depend on the variant shown, so inside a Row the wrapper takes up to its largest `MinWidth` (shrinking when the row is tight) whatever variant is visible, including an `Empty()` one. The TUI sizes it to the variant drawn. In a Column the two match, and an `Empty()` variant takes no space in either.
 - **Button focus keys derive from labels by default** — two buttons with the same label and no `WithID` in one view share TUI focus; give repeated buttons IDs.
 - **No theme system** — style is applied per-element inline (`Style.Merge` helps compose variants); in the browser the base stylesheet's `--wui-*` custom properties, `WithStylesheet` and `Style.Class` are the global styling hooks.
 - **TextArea editing is basic in the TUI** — typing, Enter, and Backspace append and delete at the end of the buffer; there is no cursor movement within the text. The browser build uses a native `<textarea>` with full editing.

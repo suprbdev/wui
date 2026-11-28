@@ -22,6 +22,12 @@ type wasmRenderer struct {
 	dispatch func(Msg)
 	doc      js.Value
 	tree     *mounted
+
+	// emptyWatch observes Responsive wrappers that have an Empty
+	// variant, re-checking which variant shows whenever their size
+	// changes; see watchEmptyAttr. Created on first use.
+	emptyWatch   js.Value
+	emptyWatchFn js.Func
 }
 
 // mounted is a vnode together with the DOM node created for it.
@@ -99,6 +105,9 @@ func (r *wasmRenderer) create(v *vnode) *mounted {
 		m.dom.Set(p.name, p.value)
 	}
 	r.listen(m, v.on)
+	if _, ok := v.attrs[watchEmptyAttr]; ok {
+		r.watchEmpty(m.dom)
+	}
 	return m
 }
 
@@ -156,6 +165,16 @@ func (r *wasmRenderer) patch(m *mounted, v *vnode) *mounted {
 	}
 
 	r.listen(m, v.on)
+	_, was := old.attrs[watchEmptyAttr]
+	_, is := v.attrs[watchEmptyAttr]
+	switch {
+	case is && !was:
+		r.watchEmpty(m.dom)
+	case was && !is:
+		r.unwatchEmpty(m.dom)
+	case is:
+		markEmptyPick(m.dom)
+	}
 	m.v = v
 	return m
 }
@@ -293,6 +312,9 @@ func (r *wasmRenderer) listen(m *mounted, on map[string]vhandler) {
 // removed its own form) then skips them instead of calling a released
 // function.
 func (r *wasmRenderer) release(m *mounted) {
+	if _, ok := m.v.attrs[watchEmptyAttr]; ok {
+		r.unwatchEmpty(m.dom)
+	}
 	for typ, l := range m.listeners {
 		l.fn = nil
 		m.dom.Call("removeEventListener", typ, l.js)
@@ -301,6 +323,51 @@ func (r *wasmRenderer) release(m *mounted) {
 	m.listeners = nil
 	for _, k := range m.kids {
 		r.release(k)
+	}
+}
+
+// watchEmpty starts observing a Responsive wrapper so markEmptyPick
+// runs whenever its size changes. ResizeObserver delivers the first
+// observation, and every later one, after layout and before paint, so
+// the gap is corrected without a visible flicker.
+func (r *wasmRenderer) watchEmpty(outer js.Value) {
+	if r.emptyWatch.IsUndefined() {
+		r.emptyWatchFn = js.FuncOf(func(this js.Value, args []js.Value) any {
+			entries := args[0]
+			for i, n := 0, entries.Length(); i < n; i++ {
+				markEmptyPick(entries.Index(i).Get("target"))
+			}
+			return nil
+		})
+		r.emptyWatch = js.Global().Get("ResizeObserver").New(r.emptyWatchFn)
+	}
+	r.emptyWatch.Call("observe", outer)
+}
+
+// unwatchEmpty stops observing a wrapper and clears its flag.
+func (r *wasmRenderer) unwatchEmpty(outer js.Value) {
+	if !r.emptyWatch.IsUndefined() {
+		r.emptyWatch.Call("unobserve", outer)
+	}
+	outer.Call("removeAttribute", emptyFlagAttr)
+}
+
+// markEmptyPick sets emptyFlagAttr on a Responsive wrapper while one of
+// its Empty variants is the variant on display, and clears it
+// otherwise.
+func markEmptyPick(outer js.Value) {
+	variants := outer.Call("querySelectorAll", ":scope > div > ["+emptyVariantAttr+"]")
+	empty := false
+	for i, n := 0, variants.Length(); i < n; i++ {
+		if js.Global().Call("getComputedStyle", variants.Index(i)).Get("display").String() != "none" {
+			empty = true
+			break
+		}
+	}
+	if empty {
+		outer.Call("setAttribute", emptyFlagAttr, "")
+	} else {
+		outer.Call("removeAttribute", emptyFlagAttr)
 	}
 }
 

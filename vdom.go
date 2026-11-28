@@ -84,6 +84,10 @@ type describer struct {
 	// describe consumes it, so it never leaks to grandchildren.
 	inRow bool
 
+	// gap is the Gap of the Box the element being described is a
+	// direct child of, set and consumed like inRow.
+	gap int
+
 	// bpSeq numbers Responsive elements in tree order so each gets
 	// unique breakpoint class names that stay stable frame to frame.
 	bpSeq int
@@ -96,8 +100,8 @@ func describeTree(el Element) *vnode {
 }
 
 func (d *describer) describe(el Element) *vnode {
-	inRow := d.inRow
-	d.inRow = false
+	inRow, gap := d.inRow, d.gap
+	d.inRow, d.gap = false, 0
 	switch e := el.(type) {
 	case TextEl:
 		return styled(&vnode{tag: "span", text: e.Content}, "", e.Style)
@@ -136,7 +140,7 @@ func (d *describer) describe(el Element) *vnode {
 	case TableEl:
 		return describeTable(e)
 	case ResponsiveEl:
-		return d.describeResponsive(e, inRow)
+		return d.describeResponsive(e, inRow, gap)
 	case SpacerEl:
 		return &vnode{tag: "span", attrs: map[string]string{"style": spacerCSS(e.Size, inRow)}}
 	case DividerEl:
@@ -159,7 +163,7 @@ func (d *describer) describe(el Element) *vnode {
 	case TextAreaEl:
 		return describeTextArea(e)
 	case KeyedEl:
-		d.inRow = inRow
+		d.inRow, d.gap = inRow, gap
 		n := d.describe(e.Child)
 		n.key = "keyed:" + e.Key
 		return n
@@ -212,7 +216,7 @@ func (d *describer) describeBox(e BoxEl) *vnode {
 	n := styled(&vnode{tag: "div"}, css, e.Style)
 	n.kids = make([]*vnode, 0, len(e.Children))
 	for _, c := range e.Children {
-		d.inRow = e.Direction == Row
+		d.inRow, d.gap = e.Direction == Row, e.Gap
 		n.kids = append(n.kids, d.describe(c))
 	}
 	return n
@@ -444,31 +448,86 @@ func describeProgress(e ProgressEl) *vnode {
 // The wrapper is an inline-size container, so the queries measure the
 // space the element actually occupies, matching the TUI's
 // container-relative behaviour rather than the viewport.
-func (d *describer) describeResponsive(e ResponsiveEl, inRow bool) *vnode {
+func (d *describer) describeResponsive(e ResponsiveEl, inRow bool, gap int) *vnode {
 	switch len(e.Variants) {
 	case 0:
 		return &vnode{tag: commentTag}
 	case 1:
-		d.inRow = inRow
+		d.inRow, d.gap = inRow, gap
 		return d.describe(e.Variants[0].Content)
 	}
 
 	outerCSS, innerCSS := responsiveWrapperCSS(e.Variants[len(e.Variants)-1].MinWidth, inRow)
 	seq := d.bpSeq
 	d.bpSeq++
-	inner := &vnode{tag: "div", attrs: map[string]string{"style": innerCSS}}
-	inner.kids = []*vnode{{tag: "style", text: responsiveCSS(seq, e.Variants)}}
-	for i, v := range e.Variants {
-		inner.kids = append(inner.kids, &vnode{
-			tag:   "div",
-			attrs: map[string]string{"class": responsiveClass(seq, i)},
-			kids:  []*vnode{d.describe(v.Content)},
-		})
-	}
-	return &vnode{
+	outer := &vnode{
 		tag:   "div",
 		key:   "responsive",
 		attrs: map[string]string{"class": "wui-responsive", "style": outerCSS},
-		kids:  []*vnode{inner},
 	}
+	css := responsiveCSS(seq, e.Variants)
+	inner := &vnode{tag: "div", attrs: map[string]string{"style": innerCSS}}
+	inner.kids = []*vnode{nil}
+	cancelGap := gap > 0 && !inRow && hasEmptyVariant(e)
+	for i, v := range e.Variants {
+		variant := &vnode{
+			tag:   "div",
+			attrs: map[string]string{"class": responsiveClass(seq, i)},
+			kids:  []*vnode{d.describe(v.Content)},
+		}
+		if cancelGap && isEmpty(v.Content) {
+			variant.attrs[emptyVariantAttr] = ""
+		}
+		inner.kids = append(inner.kids, variant)
+	}
+	if cancelGap {
+		cls := fmt.Sprintf("wui-rsp-%d", seq)
+		outer.attrs["class"] += " " + cls
+		outer.attrs[watchEmptyAttr] = ""
+		css += emptyGapCancelCSS(cls, gap)
+	}
+	inner.kids[0] = &vnode{tag: "style", text: css}
+	outer.kids = []*vnode{inner}
+	return outer
+}
+
+// The wrapper of a Responsive is a flex item even when the variant on
+// show is Empty, so its parent Box's gap still applies on both sides of
+// it, while the TUI gives an empty pick no slot. Container queries
+// cannot style the wrapper itself, so the browser renderer watches
+// wrappers marked with watchEmptyAttr, sets emptyFlagAttr on them while
+// a variant marked with emptyVariantAttr is the one displayed, and
+// emptyGapCancelCSS turns that flag into a negative end margin of one
+// gap, which removes the slot.
+const (
+	watchEmptyAttr   = "data-wui-watch-empty"
+	emptyVariantAttr = "data-wui-empty-variant"
+	emptyFlagAttr    = "data-wui-empty"
+)
+
+// emptyGapCancelCSS cancels one gap of the parent Column after the
+// wrapper with class cls while it is flagged empty. Rows are left
+// alone: there the wrapper reserves its widest breakpoint's width
+// whatever it shows, which a gap correction cannot remove.
+func emptyGapCancelCSS(cls string, gap int) string {
+	return fmt.Sprintf(".%s[%s]{margin-bottom:-%dem;margin-bottom:-%dlh;}", cls, emptyFlagAttr, gap, gap)
+}
+
+// hasEmptyVariant reports whether any of e's variants renders nothing.
+func hasEmptyVariant(e ResponsiveEl) bool {
+	for _, v := range e.Variants {
+		if isEmpty(v.Content) {
+			return true
+		}
+	}
+	return false
+}
+
+// isEmpty reports whether el is Empty (or nil), looking through Keyed.
+func isEmpty(el Element) bool {
+	switch unkeyed(el).(type) {
+	case nil, EmptyEl:
+		return true
+	}
+	return false
 }
