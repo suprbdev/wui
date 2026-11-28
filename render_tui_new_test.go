@@ -162,7 +162,7 @@ func TestCollectFocusablesIncludesSelectAndArea(t *testing.T) {
 		Select("disabled-one", Options("a"), "a", nil, SelectDisabled()),
 	)
 
-	got := collectFocusables(tree, 80)
+	got := collectFocusables(tree, 80, nil)
 	if len(got) != 2 {
 		t.Fatalf("focusables = %d, want 2: %+v", len(got), got)
 	}

@@ -154,7 +154,7 @@ func (a *teaAdapter) handleKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, tea.Quit
 	}
 
-	focusables := collectFocusables(a.model.View(), a.renderer.Width)
+	focusables := collectFocusables(a.model.View(), a.renderer.Width, a.renderer.picks)
 
 	if key == "tab" {
 		a.focus.SetIDs(focusableIDs(focusables))
@@ -203,7 +203,7 @@ func (a *teaAdapter) handleMouse(m tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	focusables := collectFocusables(a.model.View(), a.renderer.Width)
+	focusables := collectFocusables(a.model.View(), a.renderer.Width, a.renderer.picks)
 	for _, f := range focusables {
 		z := a.zones.Get(f.ID)
 		if z == nil || z.IsZero() || !z.InBounds(m) {
@@ -379,7 +379,6 @@ func (a *teaAdapter) submitForm(form *FormEl) Msg {
 
 func (a *teaAdapter) View() string {
 	el := a.model.View()
-	a.focus.SetIDs(focusableIDs(collectFocusables(el, a.renderer.Width)))
 	a.renderer.FocusedID = a.focus.FocusedID()
 	// The bar is built before the body so Fill-height layouts know how
 	// many rows remain for them.
@@ -389,6 +388,8 @@ func (a *teaAdapter) View() string {
 		a.renderer.Reserved = 1
 	}
 	view := a.renderer.Render(el)
+	a.focus.SetIDs(focusableIDs(collectFocusables(el, a.renderer.Width, a.renderer.picks)))
+	a.renderer.FocusedID = a.focus.FocusedID()
 	if bar != "" {
 		view = a.withStatusBar(view, bar)
 	}

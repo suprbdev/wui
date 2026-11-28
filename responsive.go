@@ -108,19 +108,31 @@ func TextAt(minWidth int, content string) TextVariant {
 // them. With avail below every breakpoint the narrowest variant wins,
 // so there is always something to draw.
 func (e ResponsiveEl) pick(avail int) Element {
+	return e.variant(e.pickIndex(avail))
+}
+
+// pickIndex returns the index of the variant pick would choose, or -1
+// when there are no variants.
+func (e ResponsiveEl) pickIndex(avail int) int {
 	if len(e.Variants) == 0 {
-		return Empty()
+		return -1
 	}
-	chosen := e.Variants[0].Content
-	for _, v := range e.Variants {
+	chosen := 0
+	for i, v := range e.Variants {
 		if avail >= v.MinWidth {
-			chosen = v.Content
+			chosen = i
 		}
 	}
-	if chosen == nil {
+	return chosen
+}
+
+// variant returns the content of variant i, or Empty when i is out of
+// range or the content is nil.
+func (e ResponsiveEl) variant(i int) Element {
+	if i < 0 || i >= len(e.Variants) || e.Variants[i].Content == nil {
 		return Empty()
 	}
-	return chosen
+	return e.Variants[i].Content
 }
 
 // widest returns the variant with the largest MinWidth — what an

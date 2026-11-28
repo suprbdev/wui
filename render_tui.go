@@ -43,6 +43,12 @@ type tuiRenderer struct {
 	// see focusKeys.
 	buttonKeys focusKeys
 
+	// picks records, in tree order, which variant each Responsive
+	// element drew in the last frame. A variant is chosen from the width
+	// of its pane, which only rendering knows, so the focus ring follows
+	// these picks rather than re-deciding from the terminal width.
+	picks []int
+
 	// rendered records the input and text-area IDs drawn during the
 	// current Render, so state for controls that left the view can be
 	// dropped afterwards. Nil outside Render.
@@ -109,6 +115,7 @@ func newTUIRenderer(width, height int, zones *zone.Manager) *tuiRenderer {
 // generated per-row IDs does not accumulate.
 func (r *tuiRenderer) Render(el Element) string {
 	r.buttonKeys = focusKeys{}
+	r.picks = r.picks[:0]
 	r.rendered = map[string]bool{}
 	out := r.renderEl(el)
 	for id := range r.inputs {
@@ -182,11 +189,13 @@ type focusable struct {
 }
 
 // collectFocusables walks the tree and returns focus-ring entries in
-// tree order: text inputs, buttons, and links. width is the terminal
-// width, used to resolve which Responsive variant is on screen — only
-// visible controls join the ring.
-func collectFocusables(el Element, width int) []focusable {
+// tree order: text inputs, buttons, and links. Only visible controls
+// join the ring: picks are the Responsive variants the last render drew,
+// in tree order (tuiRenderer.picks), and width, the terminal width,
+// decides any Responsive the picks do not cover.
+func collectFocusables(el Element, width int, picks []int) []focusable {
 	var out []focusable
+	seen := 0
 	keys := focusKeys{}
 	var walk func(Element, *FormEl)
 	walk = func(e Element, form *FormEl) {
@@ -236,9 +245,15 @@ func collectFocusables(el Element, width int) []focusable {
 				walk(c, &f)
 			}
 		case ResponsiveEl:
-			// Only the variant that actually draws is focusable, so
-			// Tab never lands on a control hidden at this width.
-			walk(v.pick(width), form)
+			i := -2
+			if seen < len(picks) {
+				i = picks[seen]
+			}
+			seen++
+			if i == -2 {
+				i = v.pickIndex(width)
+			}
+			walk(v.variant(i), form)
 		default:
 			for _, c := range Children(e) {
 				walk(c, form)
@@ -389,7 +404,9 @@ func (r *tuiRenderer) renderEl(el Element) string {
 	case TextAreaEl:
 		return r.renderTextArea(e)
 	case ResponsiveEl:
-		return r.renderEl(e.pick(r.availWidth()))
+		i := e.pickIndex(r.availWidth())
+		r.picks = append(r.picks, i)
+		return r.renderEl(e.variant(i))
 	case KeyedEl:
 		return r.renderEl(e.Child)
 	default:
@@ -646,7 +663,7 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 	if shareAvail > 0 && e.Direction == Row && len(e.Children) > 1 {
 		shareAvail = (shareAvail - e.Gap*(len(e.Children)-1)) / len(e.Children)
 	}
-	keysBefore := r.buttonKeys.clone()
+	keysBefore, picksBefore := r.buttonKeys.clone(), len(r.picks)
 	parts := make([]string, 0, len(e.Children))
 	for _, c := range e.Children {
 		w := shareAvail
@@ -666,7 +683,7 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		// vertical stack, the TUI's flex-wrap. Growing children take
 		// the full width so the collapsed panes stay aligned.
 		dir = Column
-		r.buttonKeys = keysBefore
+		r.buttonKeys, r.picks = keysBefore, r.picks[:picksBefore]
 		for i, c := range e.Children {
 			parts[i] = r.withAvail(childAvail, func() string { return r.renderEl(c) })
 			if s, ok := styleOf(c); ok && s.Grow > 0 {
