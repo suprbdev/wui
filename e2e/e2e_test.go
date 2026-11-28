@@ -1,0 +1,293 @@
+// Package e2e drives the WASM renderer in a real headless browser.
+//
+// The tests build ./probe for GOOS=js GOARCH=wasm, serve it, and load
+// it in Chrome or Chromium through the DevTools protocol. They skip when
+// no browser is found unless WUI_E2E=1, which CI sets so a missing
+// browser fails loudly instead of passing silently. Set WUI_CHROME to
+// pick a browser binary explicitly.
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chromedp/chromedp"
+)
+
+var (
+	serverURL string
+	chromeBin string
+)
+
+func TestMain(m *testing.M) {
+	os.Exit(run(m))
+}
+
+func run(m *testing.M) int {
+	chromeBin = findChrome()
+	if chromeBin == "" {
+		if os.Getenv("WUI_E2E") == "1" {
+			fmt.Fprintln(os.Stderr, "e2e: WUI_E2E=1 but no Chrome/Chromium found; set WUI_CHROME")
+			return 1
+		}
+		fmt.Fprintln(os.Stderr, "e2e: no Chrome/Chromium found; skipping (set WUI_CHROME or WUI_E2E=1)")
+		return 0
+	}
+
+	dir, err := os.MkdirTemp("", "wui-e2e-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	if err := buildProbe(dir); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: build probe:", err)
+		return 1
+	}
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer srv.Close()
+	serverURL = srv.URL + "/"
+	return m.Run()
+}
+
+func findChrome() string {
+	if p := os.Getenv("WUI_CHROME"); p != "" {
+		return p
+	}
+	for _, name := range []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+const indexHTML = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>wui e2e</title></head>
+<body><script src="wasm_exec.js"></script><script>
+const go = new Go();
+WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject).then(r => go.run(r.instance));
+</script></body></html>`
+
+func buildProbe(dir string) error {
+	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "main.wasm"), "./probe")
+	cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%v\n%s", err, out)
+	}
+	goroot, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		return err
+	}
+	root := strings.TrimSpace(string(goroot))
+	var js []byte
+	for _, rel := range []string{"lib/wasm/wasm_exec.js", "misc/wasm/wasm_exec.js"} {
+		if js, err = os.ReadFile(filepath.Join(root, rel)); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("wasm_exec.js not found under %s", root)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "wasm_exec.js"), js, 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "index.html"), []byte(indexHTML), 0o644)
+}
+
+// page opens the probe in a fresh headless browser at the given
+// viewport width and returns a context for running actions against it.
+func page(t *testing.T, width int) context.Context {
+	t.Helper()
+	opts := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chromeBin),
+		chromedp.NoSandbox,
+		chromedp.WindowSize(width, 900),
+	)
+	actx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
+	ctx, cancelCtx := chromedp.NewContext(actx)
+	ctx, cancelTimeout := context.WithTimeout(ctx, 60*time.Second)
+	t.Cleanup(func() {
+		cancelTimeout()
+		cancelCtx()
+		cancelAlloc()
+	})
+	if err := chromedp.Do(ctx,
+		chromedp.EmulateViewport(int64(width), 900),
+		chromedp.Navigate(serverURL),
+	); err != nil {
+		t.Fatalf("load probe: %v", err)
+	}
+	waitJS(t, ctx, `!!document.getElementById("btn:click")`)
+	if err := chromedp.Do(ctx, chromedp.Evaluate[chromedp.Void](helpersJS)); err != nil {
+		t.Fatalf("install helpers: %v", err)
+	}
+	return ctx
+}
+
+// waitJS polls until the JavaScript expression is true.
+func waitJS(t *testing.T, ctx context.Context, expr string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](expr)); err == nil && ok {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", expr)
+}
+
+// do runs a JavaScript statement for its side effects.
+func do(t *testing.T, ctx context.Context, js string) {
+	t.Helper()
+	if err := chromedp.Do(ctx, chromedp.Evaluate[chromedp.Void](js)); err != nil {
+		t.Fatalf("run %s: %v", js, err)
+	}
+}
+
+// typeInto focuses the element with the given id and types s as real
+// key events, so input listeners fire as they would for a user.
+func typeInto(t *testing.T, ctx context.Context, id, s string) {
+	t.Helper()
+	do(t, ctx, fmt.Sprintf("document.getElementById(%q).focus()", id))
+	if err := chromedp.Do(ctx, chromedp.KeyEvent(s)); err != nil {
+		t.Fatalf("type %q: %v", s, err)
+	}
+}
+
+// helpersJS installs lookups the tests share. byText finds the
+// innermost element whose own text is exactly s.
+const helpersJS = `
+window.byText = (s) => [...document.querySelectorAll('#wui-root *')]
+  .find(e => e.childElementCount === 0 && e.textContent === s);
+window.visible = (s) => { const e = byText(s); return !!e && e.getClientRects().length > 0; };
+window.css = (s, prop) => getComputedStyle(byText(s))[prop];
+true`
+
+func eval[T any](t *testing.T, ctx context.Context, js string) T {
+	t.Helper()
+	out, err := chromedp.Run(ctx, chromedp.Evaluate[T](js))
+	if err != nil {
+		t.Fatalf("eval %s: %v", js, err)
+	}
+	return out
+}
+
+// waitText polls until an element with exactly text s exists.
+func waitText(t *testing.T, ctx context.Context, s string) {
+	t.Helper()
+	waitJS(t, ctx, fmt.Sprintf("!!byText(%q)", s))
+}
+
+func TestResponsiveShowsOneVariantPerWidth(t *testing.T) {
+	cases := []struct {
+		width           int
+		shown, hidden   string
+		rShown, rHidden string
+	}{
+		{1000, "resp-wide", "resp-narrow", "row-wide", "row-narrow"},
+		{300, "resp-narrow", "resp-wide", "row-narrow", "row-wide"},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprint(c.width), func(t *testing.T) {
+			ctx := page(t, c.width)
+			for s, want := range map[string]bool{c.shown: true, c.hidden: false, c.rShown: true, c.rHidden: false} {
+				if got := eval[bool](t, ctx, fmt.Sprintf("visible(%q)", s)); got != want {
+					t.Errorf("width %d: %s visible = %v, want %v", c.width, s, got, want)
+				}
+			}
+			if sw := eval[float64](t, ctx, "document.documentElement.scrollWidth"); sw > float64(c.width)+1 {
+				t.Errorf("width %d: page overflows horizontally (scrollWidth %v)", c.width, sw)
+			}
+		})
+	}
+}
+
+func TestStyleFieldsReachCSS(t *testing.T) {
+	ctx := page(t, 1000)
+	if got := eval[string](t, ctx, `css("style-strike", "textDecorationLine")`); !strings.Contains(got, "line-through") || !strings.Contains(got, "underline") {
+		t.Errorf("strike+underline text-decoration = %q", got)
+	}
+	if got := eval[string](t, ctx, `css("style-right", "textAlign")`); got != "right" {
+		t.Errorf("AlignEnd text-align = %q, want right", got)
+	}
+	if faint, plain := eval[string](t, ctx, `css("style-faint", "color")`), eval[string](t, ctx, `css("clicks=0", "color")`); faint == plain {
+		t.Errorf("faint color %q equals plain color", faint)
+	}
+	if got := eval[string](t, ctx, `css("style-ansi", "color")`); got == "rgb(0, 0, 128)" {
+		t.Errorf("Fg(\"4\") still resolves to the unreadable classic navy")
+	}
+	if got := eval[string](t, ctx,
+		`getComputedStyle(document.querySelector('#wui-root progress')).getPropertyValue('--wui-progress-fill')`); !strings.Contains(got, "#00ff00") {
+		t.Errorf("progress fill variable = %q, want the FG color", got)
+	}
+}
+
+func TestSpacerInRowAddsNoHeight(t *testing.T) {
+	ctx := page(t, 1000)
+	a := eval[float64](t, ctx, `byText("spacer-a").getBoundingClientRect().height`)
+	row := eval[float64](t, ctx, `byText("spacer-a").parentElement.getBoundingClientRect().height`)
+	if row > a+1 {
+		t.Errorf("row with Spacer(3) is %vpx tall, its text %vpx", row, a)
+	}
+	gap := eval[float64](t, ctx, `byText("spacer-b").getBoundingClientRect().left - byText("spacer-a").getBoundingClientRect().right`)
+	if gap <= 0 {
+		t.Errorf("Spacer(3) adds no horizontal space (gap %v)", gap)
+	}
+}
+
+func TestEventsDispatch(t *testing.T) {
+	ctx := page(t, 1000)
+	do(t, ctx, `document.getElementById("btn:click").click()`)
+	waitText(t, ctx, "clicks=1")
+
+	typeInto(t, ctx, "text", "hey")
+	waitText(t, ctx, "text=hey")
+
+	do(t, ctx, `const s = document.getElementById("env"); s.value = "prod"; s.dispatchEvent(new Event("change"))`)
+	waitText(t, ctx, "env=prod")
+
+	do(t, ctx, `document.querySelector("label.wui-checkbox").click()`)
+	waitText(t, ctx, "checked=true")
+
+	do(t, ctx, `document.getElementById("btn:submit").click()`)
+	waitText(t, ctx, "submitted=form-env=b&form-name=ada")
+}
+
+func TestRenderPreservesBrowserState(t *testing.T) {
+	ctx := page(t, 1000)
+	eval[bool](t, ctx, `document.querySelector('[data-wui-scroll]').scrollTop = 120; document.querySelector('#area').scrollTop = 60; true`)
+
+	typeInto(t, ctx, "text", "abcdef")
+	waitText(t, ctx, "text=abcdef")
+	if got := eval[float64](t, ctx, `document.querySelector('[data-wui-scroll]').scrollTop`); got != 120 {
+		t.Errorf("scroll area scrollTop after re-render = %v, want 120", got)
+	}
+	if got := eval[float64](t, ctx, `document.querySelector('#area').scrollTop`); got != 60 {
+		t.Errorf("textarea scrollTop after re-render = %v, want 60", got)
+	}
+
+	eval[bool](t, ctx, `const a = document.querySelector('#area'); a.focus(); a.setSelectionRange(4, 4); true`)
+	if err := chromedp.Do(ctx, chromedp.KeyEvent("Q")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := eval[string](t, ctx, `document.querySelector('#area').value.slice(0, 6)`); got != "areaQ " {
+		t.Errorf("textarea starts %q, want %q", got, "areaQ ")
+	}
+	if got := eval[float64](t, ctx, `document.querySelector('#area').selectionStart`); got != 5 {
+		t.Errorf("caret at %v after typing, want 5", got)
+	}
+	if got := eval[string](t, ctx, `document.activeElement.id`); got != "area" {
+		t.Errorf("focus moved to %q, want area", got)
+	}
+}

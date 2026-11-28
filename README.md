@@ -98,6 +98,7 @@ make build           # build wui package (TUI)
 make build-wasm      # build wui package (WASM)
 make vet             # go vet both TUI and WASM targets
 make test            # run tests
+make e2e             # run browser tests of the WASM renderer (needs Chrome/Chromium)
 make run-NAME        # run example NAME in terminal
 make tui-NAME        # run example NAME in terminal + serve its web build (auto port)
 make wasm-NAME       # build example NAME → example/NAME/web/

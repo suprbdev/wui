@@ -22,3 +22,22 @@ jobs:
         run: GOOS=js GOARCH=wasm go vet .
       - name: Tests (race)
         run: go test -race ./...
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: |
+            go.sum
+            e2e/go.sum
+      - name: Vet (e2e)
+        working-directory: e2e
+        run: go vet ./...
+      - name: Browser tests
+        working-directory: e2e
+        env:
+          WUI_E2E: "1"
+        run: go test -count=1 -v ./...

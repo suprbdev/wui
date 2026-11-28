@@ -1,4 +1,4 @@
-.PHONY: help build build-wasm vet test clean release
+.PHONY: help build build-wasm vet test e2e clean release
 
 EXAMPLES := counter form todo timer dashboard layout gallery
 GOROOT   := $(shell go env GOROOT)
@@ -22,6 +22,9 @@ vet: ## Run go vet on TUI and WASM targets
 
 test: ## Run tests
 	go test ./...
+
+e2e: ## Run browser end-to-end tests of the WASM renderer (needs Chrome/Chromium)
+	cd e2e && go test -count=1 ./...
 
 run-%: ## Run an example in the terminal (e.g. make run-counter)
 	go run ./example/$*
