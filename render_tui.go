@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 	ltable "github.com/charmbracelet/lipgloss/table"
+	"github.com/charmbracelet/x/ansi"
 	zone "github.com/lrstanley/bubblezone"
 )
 
@@ -130,6 +131,16 @@ func (r *tuiRenderer) Render(el Element) string {
 // suffixes. collectFocusables and the renderer both number buttons in
 // tree order, so they agree on every key.
 type focusKeys map[string]int
+
+// clone copies k, so a subtree rendered twice can number its buttons
+// from the same starting point both times.
+func (k focusKeys) clone() focusKeys {
+	c := make(focusKeys, len(k))
+	for key, n := range k {
+		c[key] = n
+	}
+	return c
+}
 
 // next returns the unique key for the next button whose derived key is
 // base.
@@ -401,7 +412,7 @@ func (r *tuiRenderer) renderSpacer(e SpacerEl) string {
 func (r *tuiRenderer) renderDivider(e DividerEl) string {
 	width := e.Style.Width
 	if width <= 0 {
-		width = r.Width
+		width = r.availWidth()
 	}
 	if width < 2 {
 		width = 2
@@ -500,7 +511,12 @@ func (r *tuiRenderer) renderTextArea(e TextAreaEl) string {
 		body += "▏"
 	}
 
-	lines := strings.Split(body, "\n")
+	width := e.Style.Width
+	if width <= 0 {
+		width = 40
+	}
+	contentW := max(width-e.Style.Padding[1]-e.Style.Padding[3]-borderCells(e.Style), 1)
+	lines := strings.Split(ansi.Wrap(body, contentW, ""), "\n")
 	for len(lines) < rows {
 		lines = append(lines, "")
 	}
@@ -514,15 +530,11 @@ func (r *tuiRenderer) renderTextArea(e TextAreaEl) string {
 		inner = lipgloss.NewStyle().Faint(true).Render(inner)
 	}
 
-	width := e.Style.Width
-	if width <= 0 {
-		width = 40
-	}
 	// Border is opt-in via Style, like every other element — a
 	// TextArea inside a Card must not draw a second frame inside the
 	// card's. Focus is shown by tinting whichever frame exists, or by
 	// the cursor alone when there is none.
-	box := styleToLipgloss(e.Style).Width(width).Height(rows)
+	box := styleToLipgloss(e.Style).Width(width - borderCells(e.Style)).Height(rows)
 	if e.Disabled {
 		box = box.Faint(true)
 	} else if focused && e.Style.Border {
@@ -618,7 +630,7 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 
 	innerW := width
 	if innerW > 0 {
-		innerW -= e.Style.Padding[1] + e.Style.Padding[3]
+		innerW -= e.Style.Padding[1] + e.Style.Padding[3] + borderCells(e.Style)
 	}
 
 	// Children see the width this Box makes available to them: the
@@ -628,12 +640,13 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 	// the row, not a share of it.
 	childAvail := innerW
 	if childAvail <= 0 {
-		childAvail = r.availWidth() - e.Style.Padding[1] - e.Style.Padding[3]
+		childAvail = r.availWidth() - e.Style.Padding[1] - e.Style.Padding[3] - borderCells(e.Style)
 	}
 	shareAvail := childAvail
 	if shareAvail > 0 && e.Direction == Row && len(e.Children) > 1 {
 		shareAvail = (shareAvail - e.Gap*(len(e.Children)-1)) / len(e.Children)
 	}
+	keysBefore := r.buttonKeys.clone()
 	parts := make([]string, 0, len(e.Children))
 	for _, c := range e.Children {
 		w := shareAvail
@@ -644,7 +657,7 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 	}
 	innerH := height
 	if innerH > 0 {
-		innerH -= e.Style.Padding[0] + e.Style.Padding[2]
+		innerH -= e.Style.Padding[0] + e.Style.Padding[2] + borderCells(e.Style)
 	}
 
 	dir := e.Direction
@@ -653,7 +666,9 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		// vertical stack, the TUI's flex-wrap. Growing children take
 		// the full width so the collapsed panes stay aligned.
 		dir = Column
+		r.buttonKeys = keysBefore
 		for i, c := range e.Children {
+			parts[i] = r.withAvail(childAvail, func() string { return r.renderEl(c) })
 			if s, ok := styleOf(c); ok && s.Grow > 0 {
 				parts[i] = lipgloss.NewStyle().Width(innerW).Render(parts[i])
 			}
@@ -667,7 +682,7 @@ func (r *tuiRenderer) renderBox(e BoxEl) string {
 		// terminal.
 		distW := innerW
 		if distW <= 0 {
-			distW = r.availWidth() - e.Style.Padding[1] - e.Style.Padding[3]
+			distW = r.availWidth() - e.Style.Padding[1] - e.Style.Padding[3] - borderCells(e.Style)
 		}
 		distributeRow(e.Children, parts, e.Gap, distW)
 		if e.Align == AlignStretch && innerH > 0 {
@@ -969,6 +984,14 @@ func (r *tuiRenderer) renderTextInput(e TextInputEl) string {
 	} else if !focused && in.Focused() {
 		in.Blur()
 	}
+	if e.Style.Width > 0 {
+		if w := max(e.Style.Width-e.Style.Padding[1]-e.Style.Padding[3]-borderCells(e.Style)-1, 1); in.Width != w {
+			in.Width = w
+			// The visible window is recomputed only when the cursor
+			// moves, so a new width needs a cursor update to apply.
+			in.SetCursor(in.Position())
+		}
+	}
 	style := styleToLipgloss(e.Style)
 	out := style.Render(in.View())
 	if e.ID != "" {
@@ -1023,7 +1046,11 @@ func (r *tuiRenderer) renderCard(e CardEl) string {
 
 	title := ""
 	if e.Title != "" {
-		title = lipgloss.NewStyle().Bold(true).Render(" " + e.Title + " ")
+		text := " " + e.Title + " "
+		if e.Style.Width > 5 {
+			text = truncate(text, e.Style.Width-4)
+		}
+		title = lipgloss.NewStyle().Bold(true).Render(text)
 	}
 	tw := lipgloss.Width(title)
 	w := lipgloss.Width(inner)
@@ -1125,11 +1152,11 @@ func styleToLipgloss(s Style) lipgloss.Style {
 		ls = ls.Strikethrough(true)
 	}
 	if s.Width > 0 {
-		ls = ls.Width(s.Width)
+		ls = ls.Width(max(s.Width-borderCells(s), 0))
 		ls = ls.Align(alignToPosition(s.Align))
 	}
 	if s.Height > 0 {
-		ls = ls.Height(s.Height)
+		ls = ls.Height(max(s.Height-borderCells(s), 0))
 	}
 	ls = ls.Padding(s.Padding[0], s.Padding[1], s.Padding[2], s.Padding[3])
 	ls = ls.Margin(s.Margin[0], s.Margin[1], s.Margin[2], s.Margin[3])
@@ -1140,6 +1167,16 @@ func styleToLipgloss(s Style) lipgloss.Style {
 		}
 	}
 	return ls
+}
+
+// borderCells is how many cells a style's border adds across each
+// axis. Width and Height include the border, as in the browser, while
+// lipgloss draws it outside the size it is given.
+func borderCells(s Style) int {
+	if s.Border {
+		return 2
+	}
+	return 0
 }
 
 func resolveColor(c Color) string {
