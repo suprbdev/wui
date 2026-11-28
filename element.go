@@ -194,6 +194,33 @@ func (ProgressEl) isElement()   {}
 func (SpinnerEl) isElement()    {}
 func (SelectEl) isElement()     {}
 func (TextAreaEl) isElement()   {}
+func (KeyedEl) isElement()      {}
+
+// KeyedEl gives its child a stable identity for the browser renderer;
+// see Keyed.
+type KeyedEl struct {
+	Key   string
+	Child Element
+}
+
+// Keyed tags el with an identity the browser renderer matches on when
+// patching, like keys in React or Elm. Without keys, children are
+// matched by their controls' IDs and then in order, so inserting at the
+// front of a long list patches every row; with a key per row the
+// renderer moves the existing rows and inserts one, and per-row browser
+// state (text selection, an open details element, a CSS transition)
+// stays with its row. Keys must be unique among siblings.
+//
+// Keyed adds no layout or markup of its own: the child renders exactly
+// as it would unwrapped, and a Box reads Grow and MinWidth through it.
+// The TUI renders the child unchanged.
+//
+//	wui.List(false, wui.Map(m.todos, func(_ int, t Todo) wui.Element {
+//	    return wui.Keyed(t.ID, row(t))
+//	})...)
+func Keyed(key string, el Element) Element {
+	return KeyedEl{Key: key, Child: orEmpty(el)}
+}
 
 // spinnerFrames is the glyph cycle used by SpinnerEl in both renderers,
 // so an app's frame counter animates identically on either platform.
@@ -301,6 +328,11 @@ func Children(el Element) []Element {
 			return nil
 		}
 		return []Element{v.Child}
+	case KeyedEl:
+		if v.Child == nil {
+			return nil
+		}
+		return []Element{v.Child}
 	case ResponsiveEl:
 		// Every variant counts as a child. Which one draws depends on
 		// the width available at render time, which Children cannot
@@ -356,8 +388,22 @@ func styleOf(el Element) (Style, bool) {
 		return v.Style, true
 	case TextAreaEl:
 		return v.Style, true
+	case KeyedEl:
+		return styleOf(v.Child)
 	}
 	return Style{}, false
+}
+
+// unkeyed strips Keyed wrappers, for layout code that checks a child's
+// concrete type.
+func unkeyed(el Element) Element {
+	for {
+		k, ok := el.(KeyedEl)
+		if !ok {
+			return el
+		}
+		el = k.Child
+	}
 }
 
 // Walk calls fn for el and every descendant, depth-first in tree order.

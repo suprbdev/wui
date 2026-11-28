@@ -158,3 +158,19 @@ func TestDescribeStyleClassAndDividerClass(t *testing.T) {
 		t.Errorf("unstyled text has attrs %v", v.attrs)
 	}
 }
+
+func TestDescribeKeyedIsTransparent(t *testing.T) {
+	plain := describeTree(Box(Row, Text("a", WithTextStyle(NewStyle().Grown(2)))))
+	keyed := describeTree(Box(Row, Keyed("k1", Text("a", WithTextStyle(NewStyle().Grown(2))))))
+	p, k := plain.kids[0], keyed.kids[0]
+	if k.key != "keyed:k1" {
+		t.Errorf("keyed child key = %q", k.key)
+	}
+	if p.tag != k.tag || !reflect.DeepEqual(p.attrs, k.attrs) || p.text != k.text {
+		t.Errorf("Keyed changed the markup: %+v vs %+v", p, k)
+	}
+	spacer := describeTree(Box(Row, Keyed("s", Spacer(2))))
+	if got := spacer.kids[0].attrs["style"]; got != spacerCSS(2, true) {
+		t.Errorf("Keyed must pass the Row context through: spacer style %q", got)
+	}
+}

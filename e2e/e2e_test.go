@@ -397,3 +397,19 @@ func TestInsertedSiblingsKeepStatefulNodes(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyedRowsMoveInsteadOfRepatching(t *testing.T) {
+	ctx := page(t, 1000)
+	do(t, ctx, `byText("row-r1").wuiMark = "r1"; byText("row-r2").wuiMark = "r2"`)
+	do(t, ctx, `document.getElementById("btn:prepend").click()`)
+	waitText(t, ctx, "row-r3")
+	for _, r := range []string{"r1", "r2"} {
+		if got := eval[string](t, ctx, fmt.Sprintf(`String(byText("row-%s").wuiMark)`, r)); got != r {
+			t.Errorf("row %s was re-patched from another row's node (mark %q)", r, got)
+		}
+	}
+	order := eval[string](t, ctx, `[...byText("row-r3").closest("ul").children].map(li => li.textContent).join(",")`)
+	if order != "row-r3,row-r2,row-r1" {
+		t.Errorf("row order = %q", order)
+	}
+}
