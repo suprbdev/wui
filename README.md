@@ -35,6 +35,24 @@ The HTML renderer maps every element to the correct semantic HTML tag — not ca
 
 By default the WASM build also injects a small terminal-look stylesheet (monospace type, dark background, `[ Button ]` chrome, `[x]` checkboxes, `- ` list markers, bordered tables, preserved whitespace so column-aligned text lines up like in a terminal) so the browser rendering visually matches the TUI. Disable it with `wui.WithoutBaseCSS()` if the host page brings its own styles.
 
+The base stylesheet is themeable: every color, the font and the corner radius are CSS custom properties on `:root`, so a host page can restyle wui without dropping the defaults:
+
+```css
+:root {
+  --wui-bg: #0b0e14;          /* page background */
+  --wui-fg: #d8dee9;          /* text */
+  --wui-muted: #7b8496;       /* placeholders, disabled controls, list markers */
+  --wui-surface: #161b22;     /* input, table header and progress track fill */
+  --wui-border: #30363d;      /* cards, inputs, tables, dividers */
+  --wui-accent: #58a6ff;      /* focus rings, links, checked boxes, progress */
+  --wui-font: "JetBrains Mono", monospace;
+  --wui-radius: 0;            /* square corners */
+  --wui-ansi-4: #4c8dff;      /* what Fg("4") resolves to */
+}
+```
+
+ANSI color indices (`Fg("1")` … `Fg("15")`) resolve to `--wui-ansi-0` … `--wui-ansi-15`, tuned for the dark background, so the same index stays readable in both renderers. Run `make serve-gallery` to see every element with the default theme.
+
 ### Element → HTML mapping
 
 | wui element | HTML output | Native behaviour |
@@ -87,7 +105,7 @@ make serve-NAME      # build + serve example NAME in the browser (auto port)
 make clean           # remove built WASM binaries
 ```
 
-`NAME` is any of the examples: `counter`, `form`, `todo`, `timer`, `dashboard`. Both serving targets auto-pick the first free port in 8765–8864 (loopback only); pin one with `make serve-counter PORT=9000` (binds all interfaces).
+`NAME` is any of the examples: `counter`, `form`, `todo`, `timer`, `dashboard`, `layout`, `gallery` (every element, for comparing the two renderers). Both serving targets auto-pick the first free port in 8765–8864 (loopback only); pin one with `make serve-counter PORT=9000` (binds all interfaces).
 
 ---
 
@@ -951,7 +969,7 @@ The WASM binary includes none of the charmbracelet packages. The TUI binary incl
 
 - **No VDOM diffing** — HTML renderer does a full tree replace on each update. Works well for most apps; large frequently-updating trees may flicker.
 - **Button focus keys derive from labels by default** — two buttons with the same label and no `WithID` in one view share TUI focus; give repeated buttons IDs.
-- **No theme system** — style is applied per-element inline (`Style.Merge` helps compose variants); the WASM base stylesheet (see `WithoutBaseCSS`) is the only global styling hook.
+- **No theme system** — style is applied per-element inline (`Style.Merge` helps compose variants); in the browser the base stylesheet's `--wui-*` custom properties are the global theming hook.
 - **TextArea editing is basic in the TUI** — typing, Enter, and Backspace append and delete at the end of the buffer; there is no cursor movement within the text. The browser build uses a native `<textarea>` with full editing.
 - **ANSI color fidelity** — ANSI indices 0–15 map to fixed hex values in HTML; exact colours depend on the terminal's colour scheme in TUI.
 
