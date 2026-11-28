@@ -25,6 +25,9 @@ import (
 var (
 	serverURL string
 	chromeBin string
+
+	// browser is the context of the one Chrome every test opens tabs in.
+	browser context.Context
 )
 
 func TestMain(m *testing.M) {
@@ -55,6 +58,28 @@ func run(m *testing.M) int {
 	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
 	defer srv.Close()
 	serverURL = srv.URL + "/"
+
+	opts := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chromeBin),
+		chromedp.NoSandbox,
+	)
+	actx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
+	defer cancelAlloc()
+	bctx, cancelBrowser := chromedp.NewContext(actx)
+	defer cancelBrowser()
+	started := make(chan error, 1)
+	go func() { started <- chromedp.Do(bctx) }()
+	select {
+	case err := <-started:
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "e2e: start browser:", err)
+			return 1
+		}
+	case <-time.After(3 * time.Minute):
+		fmt.Fprintln(os.Stderr, "e2e: browser did not start within 3 minutes")
+		return 1
+	}
+	browser = bctx
 	return m.Run()
 }
 
@@ -72,7 +97,7 @@ func findChrome() string {
 
 const indexHTML = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>wui e2e</title></head>
-<body><script src="wasm_exec.js"></script><script>
+<body><div id="wui-root">Loading…</div><script src="wasm_exec.js"></script><script>
 const go = new Go();
 WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject).then(r => go.run(r.instance));
 </script></body></html>`
@@ -103,23 +128,17 @@ func buildProbe(dir string) error {
 	return os.WriteFile(filepath.Join(dir, "index.html"), []byte(indexHTML), 0o644)
 }
 
-// page opens the probe in a fresh headless browser at the given
+// page opens the probe in a new tab of the shared browser at the given
 // viewport width and returns a context for running actions against it.
 func page(t *testing.T, width int) context.Context {
 	t.Helper()
-	opts := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(chromeBin),
-		chromedp.NoSandbox,
-		chromedp.WindowSize(width, 900),
-	)
-	actx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
-	ctx, cancelCtx := chromedp.NewContext(actx)
-	ctx, cancelTimeout := context.WithTimeout(ctx, 60*time.Second)
-	t.Cleanup(func() {
-		cancelTimeout()
-		cancelCtx()
-		cancelAlloc()
-	})
+	tab, cancelTab := chromedp.NewContext(browser)
+	t.Cleanup(cancelTab)
+	if err := chromedp.Do(tab); err != nil {
+		t.Fatalf("open tab: %v", err)
+	}
+	ctx, cancelTimeout := context.WithTimeout(tab, 60*time.Second)
+	t.Cleanup(cancelTimeout)
 	if err := chromedp.Do(ctx,
 		chromedp.EmulateViewport(int64(width), 900),
 		chromedp.Navigate(serverURL),
@@ -308,11 +327,11 @@ func TestFormButtonsAndEnter(t *testing.T) {
 
 func TestRenderPreservesBrowserState(t *testing.T) {
 	ctx := page(t, 1000)
-	eval[bool](t, ctx, `document.querySelector('[data-wui-scroll]').scrollTop = 120; document.querySelector('#area').scrollTop = 60; true`)
+	eval[bool](t, ctx, `byText('scroll line 0').closest('[style*=overflow]').scrollTop = 120; document.querySelector('#area').scrollTop = 60; true`)
 
 	typeInto(t, ctx, "text", "abcdef")
 	waitText(t, ctx, "text=abcdef")
-	if got := eval[float64](t, ctx, `document.querySelector('[data-wui-scroll]').scrollTop`); got != 120 {
+	if got := eval[float64](t, ctx, `byText('scroll line 0').closest('[style*=overflow]').scrollTop`); got != 120 {
 		t.Errorf("scroll area scrollTop after re-render = %v, want 120", got)
 	}
 	if got := eval[float64](t, ctx, `document.querySelector('#area').scrollTop`); got != 60 {
@@ -332,5 +351,49 @@ func TestRenderPreservesBrowserState(t *testing.T) {
 	}
 	if got := eval[string](t, ctx, `document.activeElement.id`); got != "area" {
 		t.Errorf("focus moved to %q, want area", got)
+	}
+}
+
+func TestRenderPatchesInsteadOfReplacing(t *testing.T) {
+	ctx := page(t, 1000)
+	do(t, ctx, `window.btn = document.getElementById("btn:click"); window.lbl = byText("clicks=0"); window.lbl.wuiMark = 1`)
+	typeInto(t, ctx, "uncontrolled", "kept")
+	do(t, ctx, `document.getElementById("btn:click").click()`)
+	waitText(t, ctx, "clicks=1")
+	waitText(t, ctx, "odd-clicks")
+
+	if !eval[bool](t, ctx, `document.getElementById("btn:click") === window.btn`) {
+		t.Error("button DOM node was recreated by a re-render")
+	}
+	if !eval[bool](t, ctx, `byText("clicks=1").wuiMark === 1`) {
+		t.Error("text node was recreated instead of having its text patched")
+	}
+	if got := eval[string](t, ctx, `document.getElementById("uncontrolled").value`); got != "kept" {
+		t.Errorf("input after a toggled If lost its typed value: %q", got)
+	}
+	do(t, ctx, `document.getElementById("btn:click").click()`)
+	waitText(t, ctx, "clicks=2")
+	if eval[bool](t, ctx, `!!byText("odd-clicks")`) {
+		t.Error("If(false) still renders its element")
+	}
+	if got := eval[string](t, ctx, `document.getElementById("uncontrolled").value`); got != "kept" {
+		t.Errorf("input lost its typed value when the If above it turned off: %q", got)
+	}
+}
+
+func TestInsertedSiblingsKeepStatefulNodes(t *testing.T) {
+	ctx := page(t, 1000)
+	if eval[bool](t, ctx, `document.getElementById("wui-root").textContent.includes("Loading…")`) {
+		t.Error("host placeholder inside #wui-root survived the first render")
+	}
+	for _, id := range []string{"after-banner", "boxed-input", "in-card"} {
+		typeInto(t, ctx, id, "typed-"+id)
+	}
+	do(t, ctx, `document.getElementById("btn:click").click()`)
+	waitText(t, ctx, "banner-shown")
+	for _, id := range []string{"after-banner", "boxed-input", "in-card"} {
+		if got := eval[string](t, ctx, fmt.Sprintf("document.getElementById(%q).value", id)); got != "typed-"+id {
+			t.Errorf("%s lost its typed value when a sibling was inserted before it: %q", id, got)
+		}
 	}
 }

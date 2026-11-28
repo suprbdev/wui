@@ -76,7 +76,20 @@ func (m model) View() wui.Element {
 		area = strings.Join(areaLines, "\n")
 	}
 
+	var banner []wui.Element
+	cardTitle := ""
+	if m.clicks > 0 {
+		banner = append(banner, wui.Text("banner-shown"))
+		cardTitle = "Saving"
+	}
+	shifting := wui.Box(wui.Column, append(banner,
+		wui.Input("after-banner"),
+		wui.Box(wui.Row, wui.Input("boxed-input")),
+		wui.Card(cardTitle, wui.Input("in-card")),
+	)...)
+
 	return wui.Box(wui.Column,
+		shifting,
 		wui.Responsive(wui.At(0, wui.Text("resp-narrow")), wui.At(60, wui.Text("resp-wide"))),
 		wui.Box(wui.Row,
 			wui.Text("[row]"),
@@ -92,6 +105,8 @@ func (m model) View() wui.Element {
 
 		wui.Button("Click", func() wui.Msg { return clickMsg{} }, wui.WithID("click")),
 		wui.Text(fmt.Sprintf("clicks=%d", m.clicks)),
+		wui.If(m.clicks%2 == 1, wui.Text("odd-clicks")),
+		wui.Input("uncontrolled"),
 		wui.Input("text", wui.WithValue(m.text), wui.WithOnChange(func(s string) wui.Msg { return textMsg(s) })),
 		wui.Text("text="+m.text),
 		wui.TextArea("area", wui.WithAreaValue(area), wui.WithAreaRows(3),
