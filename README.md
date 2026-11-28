@@ -656,6 +656,7 @@ type Style struct {
     Border      bool
     BorderColor Color
     Align       Align    // text alignment within Width
+    Class       string   // CSS class names on the HTML node (WASM only)
 }
 ```
 
@@ -679,7 +680,19 @@ danger := base.Merge(wui.Style{FG: "9", Bold: true})
 **Color values**:
 - Hex strings (`"#ff0000"`) work on both platforms.
 - Named CSS colors (`"red"`, `"cornflowerblue"`) work on both platforms.
-- ANSI indices `"0"`–`"15"` are translated to hex for HTML, passed to lipgloss as-is for TUI.
+- ANSI indices `"0"`–`"15"` resolve to the base stylesheet's `--wui-ansi-N` variables in HTML (classic hex when the base CSS is off), and are passed to lipgloss as-is for TUI.
+
+**Browser-only styling**: `Class` tags an element's HTML node with CSS classes, and `wui.WithStylesheet` ships the rules for them from Go. The sheet is added after the base stylesheet, so it can also override the `--wui-*` theme variables. The TUI ignores both.
+
+```go
+wui.Text("3 failing", wui.WithTextStyle(wui.NewStyle().Fg("9").Classed("pulse")))
+
+wui.NewProgram(m, wui.WithStylesheet(`
+  :root { --wui-accent: #ff9e64; }
+  .pulse { animation: pulse 1s ease-in-out infinite alternate; }
+  @keyframes pulse { to { opacity: 0.4; } }
+`))
+```
 
 **Units**: all sizing values (`Width`, `Height`, `Padding`, `Margin`, `Box` gap) are terminal cells. The HTML renderer translates them to the closest CSS analogues — `ch` horizontally and `lh` (line height, with an `em` fallback) vertically — so the same numbers produce visually similar layouts on both platforms.
 
@@ -759,6 +772,7 @@ Use `Every` rather than `Tick` for anything displaying a real clock: `Tick` drif
 | `WithoutStatusBar()` | Suppress the status line on both platforms |
 | `WithTitle(s)` | Set `document.title` (WASM) / the terminal window title (TUI) |
 | `WithoutBaseCSS()` | Skip wui's default stylesheet in WASM builds |
+| `WithStylesheet(css)` | Add CSS after the base stylesheet in WASM builds (theme overrides, rules for `Style.Class`) |
 | `WithoutAltScreen()` | Run the TUI inline so the final frame stays in scrollback after exit |
 | `WithoutMouse()` | Disable TUI mouse tracking, leaving click and text selection to the terminal |
 
@@ -970,7 +984,7 @@ The WASM binary includes none of the charmbracelet packages. The TUI binary incl
 
 - **No VDOM diffing** — HTML renderer does a full tree replace on each update. Works well for most apps; large frequently-updating trees may flicker.
 - **Button focus keys derive from labels by default** — two buttons with the same label and no `WithID` in one view share TUI focus; give repeated buttons IDs.
-- **No theme system** — style is applied per-element inline (`Style.Merge` helps compose variants); in the browser the base stylesheet's `--wui-*` custom properties are the global theming hook.
+- **No theme system** — style is applied per-element inline (`Style.Merge` helps compose variants); in the browser the base stylesheet's `--wui-*` custom properties, `WithStylesheet` and `Style.Class` are the global styling hooks.
 - **TextArea editing is basic in the TUI** — typing, Enter, and Backspace append and delete at the end of the buffer; there is no cursor movement within the text. The browser build uses a native `<textarea>` with full editing.
 - **ANSI color fidelity** — ANSI indices 0–15 map to fixed hex values in HTML; exact colours depend on the terminal's colour scheme in TUI.
 

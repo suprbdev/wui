@@ -1,5 +1,7 @@
 package wui
 
+import "strings"
+
 // Color is a color value. In TUI it may be a hex string ("#ff0000"), a
 // named ANSI color, or an ANSI index ("9"). In WASM it is passed through
 // as CSS, with ANSI indices 0-15 translated to hex.
@@ -64,6 +66,11 @@ type Style struct {
 	// on screen while its own text stays left-aligned. Ignored without
 	// MaxWidth. AlignStart (the default) keeps the block flush left.
 	PlaceX Align
+
+	// Class is a space-separated list of CSS class names added to the
+	// element's HTML node in WASM builds, as a hook for rules supplied
+	// with WithStylesheet or by the host page. The TUI ignores it.
+	Class string
 }
 
 // NewStyle returns the zero Style, as the head of a builder chain.
@@ -147,13 +154,34 @@ func (s Style) Bordered(c Color) Style {
 // inside the style's Width, so it has no visible effect without one.
 func (s Style) Aligned(a Align) Style { s.Align = a; return s }
 
+// Classed returns a copy with the given CSS class names appended to
+// Class. Class only affects WASM builds.
+func (s Style) Classed(names ...string) Style {
+	s.Class = joinClasses(s.Class, strings.Join(names, " "))
+	return s
+}
+
+// joinClasses combines two space-separated class lists, dropping
+// duplicates and empty names while keeping first-seen order.
+func joinClasses(a, b string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, name := range strings.Fields(a + " " + b) {
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
 // Merge returns a copy of s with every non-zero field of other applied
 // on top. Use it to layer a variant over a base style:
 //
 //	danger := base.Merge(wui.Style{FG: "9", Bold: true})
 //
 // Boolean attributes are additive — Merge can set them but never clears
-// one already set in s.
+// one already set in s. Class lists are combined rather than replaced.
 func (s Style) Merge(other Style) Style {
 	if other.FG != "" {
 		s.FG = other.FG
@@ -202,6 +230,7 @@ func (s Style) Merge(other Style) Style {
 	if other.PlaceX != AlignStart {
 		s.PlaceX = other.PlaceX
 	}
+	s.Class = joinClasses(s.Class, other.Class)
 	return s
 }
 

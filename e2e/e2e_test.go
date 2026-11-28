@@ -232,6 +232,16 @@ func TestStyleFieldsReachCSS(t *testing.T) {
 	}
 }
 
+func TestStylesheetAndClassHooks(t *testing.T) {
+	ctx := page(t, 1000)
+	if got := eval[string](t, ctx, `css("style-class", "color")`); got != "rgb(1, 2, 3)" {
+		t.Errorf("Style.Class rule from WithStylesheet not applied: color %q", got)
+	}
+	if got := eval[string](t, ctx, `getComputedStyle(document.documentElement).getPropertyValue("--wui-accent").trim()`); got != "rgb(4, 5, 6)" {
+		t.Errorf("WithStylesheet did not override the base theme variable: %q", got)
+	}
+}
+
 func TestSpacerInRowAddsNoHeight(t *testing.T) {
 	ctx := page(t, 1000)
 	a := eval[float64](t, ctx, `byText("spacer-a").getBoundingClientRect().height`)
