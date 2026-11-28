@@ -1,0 +1,111 @@
+// Command probe is the WASM app the end-to-end tests drive. It renders
+// one instance of each behaviour under test, labelled with distinctive
+// text so the tests can locate elements without relying on structure.
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/suprbdev/wui"
+)
+
+type model struct {
+	clicks    int
+	text      string
+	area      string
+	submitted string
+	env       string
+	checked   bool
+}
+
+type clickMsg struct{}
+type textMsg string
+type areaMsg string
+type submitMsg map[string]string
+type envMsg string
+type checkMsg bool
+
+func (m model) Init() wui.Cmd { return nil }
+
+func (m model) Update(msg wui.Msg) (wui.Model, wui.Cmd) {
+	switch v := msg.(type) {
+	case clickMsg:
+		m.clicks++
+	case textMsg:
+		m.text = string(v)
+	case areaMsg:
+		m.area = string(v)
+	case envMsg:
+		m.env = string(v)
+	case checkMsg:
+		m.checked = bool(v)
+	case submitMsg:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, k+"="+v[k])
+		}
+		m.submitted = strings.Join(parts, "&")
+	}
+	return m, nil
+}
+
+func (m model) View() wui.Element {
+	lines := make([]wui.Element, 40)
+	for i := range lines {
+		lines[i] = wui.Text(fmt.Sprintf("scroll line %d", i))
+	}
+	areaLines := make([]string, 40)
+	for i := range areaLines {
+		areaLines[i] = fmt.Sprintf("area line %d", i)
+	}
+	area := m.area
+	if area == "" {
+		area = strings.Join(areaLines, "\n")
+	}
+
+	return wui.Box(wui.Column,
+		wui.Responsive(wui.At(0, wui.Text("resp-narrow")), wui.At(60, wui.Text("resp-wide"))),
+		wui.Box(wui.Row,
+			wui.Text("[row]"),
+			wui.Responsive(wui.At(0, wui.Text("row-narrow")), wui.At(30, wui.Text("row-wide"))),
+		),
+		wui.Text("style-faint", wui.WithTextStyle(wui.NewStyle().SetFaint(true))),
+		wui.Text("style-strike", wui.WithTextStyle(wui.NewStyle().SetStrike(true).SetUnderline(true))),
+		wui.Text("style-right", wui.WithTextStyle(wui.NewStyle().W(30).Aligned(wui.AlignEnd))),
+		wui.Text("style-ansi", wui.WithTextStyle(wui.NewStyle().Fg("4"))),
+		wui.Box(wui.Row, wui.Text("spacer-a"), wui.Spacer(3), wui.Text("spacer-b")),
+		wui.Progress(0.5, wui.WithProgressStyle(wui.NewStyle().Fg("#00ff00"))),
+
+		wui.Button("Click", func() wui.Msg { return clickMsg{} }, wui.WithID("click")),
+		wui.Text(fmt.Sprintf("clicks=%d", m.clicks)),
+		wui.Input("text", wui.WithValue(m.text), wui.WithOnChange(func(s string) wui.Msg { return textMsg(s) })),
+		wui.Text("text="+m.text),
+		wui.TextArea("area", wui.WithAreaValue(area), wui.WithAreaRows(3),
+			wui.WithAreaOnChange(func(s string) wui.Msg { return areaMsg(s) })),
+		wui.Scroll(wui.Box(wui.Column, lines...), 4),
+		wui.Select("env", wui.Options("dev", "prod"), m.env, func(s string) wui.Msg { return envMsg(s) }),
+		wui.Text("env="+m.env),
+		wui.Checkbox("check", "Check me", m.checked, func(b bool) wui.Msg { return checkMsg(b) }),
+		wui.Text(fmt.Sprintf("checked=%v", m.checked)),
+
+		wui.Form(func(v map[string]string) wui.Msg { return submitMsg(v) },
+			wui.Input("form-name", wui.WithValue("ada")),
+			wui.Select("form-env", wui.Options("a", "b"), "b", nil),
+			wui.Button("Submit", nil, wui.WithID("submit")),
+		),
+		wui.Text("submitted="+m.submitted),
+	)
+}
+
+func main() {
+	if err := wui.NewProgram(model{env: "dev"}).Run(); err != nil {
+		panic(err)
+	}
+}
