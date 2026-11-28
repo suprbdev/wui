@@ -51,7 +51,9 @@ The base stylesheet is themeable: every color, the font and the corner radius ar
 }
 ```
 
-ANSI color indices (`Fg("1")` … `Fg("15")`) resolve to `--wui-ansi-0` … `--wui-ansi-15`, tuned for the dark background, so the same index stays readable in both renderers. Run `make serve-gallery` to see every element with the default theme.
+A light palette ships too: `wui.WithTheme(wui.ThemeLight)` uses it always, and `wui.ThemeAuto` follows the browser's `prefers-color-scheme`, switching live with the system appearance. Dark stays the default. The theme is the `data-wui-theme` attribute on `<html>` (`dark`, `light` or `auto`), so a host page can also switch it.
+
+ANSI color indices (`Fg("1")` … `Fg("15")`) resolve to `--wui-ansi-0` … `--wui-ansi-15`, tuned for each palette's background, so the same index stays readable in both renderers. Run `make serve-gallery` to see every element with the default theme.
 
 ### Element → HTML mapping
 
@@ -772,6 +774,7 @@ Use `Every` rather than `Tick` for anything displaying a real clock: `Tick` drif
 | `WithoutStatusBar()` | Suppress the status line on both platforms |
 | `WithTitle(s)` | Set `document.title` (WASM) / the terminal window title (TUI) |
 | `WithoutBaseCSS()` | Skip wui's default stylesheet in WASM builds |
+| `WithTheme(t)` | Base stylesheet palette in WASM builds: `ThemeDark` (default), `ThemeLight`, `ThemeAuto` |
 | `WithStylesheet(css)` | Add CSS after the base stylesheet in WASM builds (theme overrides, rules for `Style.Class`) |
 | `WithoutAltScreen()` | Run the TUI inline so the final frame stays in scrollback after exit |
 | `WithoutMouse()` | Disable TUI mouse tracking, leaving click and text selection to the terminal |

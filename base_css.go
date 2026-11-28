@@ -11,7 +11,16 @@ package wui
 // variables in its own stylesheet without giving up the base styles.
 // ANSI color indices in a Style resolve to the --wui-ansi-N variables,
 // which keeps Fg("4") readable on the chosen background.
-const baseCSS = `
+//
+// The light palette applies when <html data-wui-theme> is "light", or
+// "auto" with a light system color scheme; see WithTheme.
+const baseCSS = baseDarkCSS +
+	`:root[data-wui-theme="light"] {` + baseLightVars + "}\n" +
+	`@media (prefers-color-scheme: light) { :root[data-wui-theme="auto"] {` + baseLightVars + "} }\n" +
+	baseElementCSS
+
+// baseDarkCSS defines the default (dark) theme variables.
+const baseDarkCSS = `
 :root {
   color-scheme: dark;
   --wui-bg: #14151a;
@@ -44,7 +53,41 @@ const baseCSS = `
   --wui-ansi-14: #7fd6e0;
   --wui-ansi-15: #ffffff;
 }
-html, body { height: 100%; }
+`
+
+// baseLightVars are the light theme's values for the theme variables.
+const baseLightVars = `
+  color-scheme: light;
+  --wui-bg: #fafaf7;
+  --wui-fg: #1f2328;
+  --wui-muted: #6e7781;
+  --wui-surface: #eef0f3;
+  --wui-surface-hover: #e2e5ea;
+  --wui-border: #c8ccd2;
+  --wui-accent: #0b5cd5;
+  --wui-accent-fg: #ffffff;
+  --wui-selection: #bcd4fb;
+  --wui-ansi-0: #1f2328;
+  --wui-ansi-1: #c4302b;
+  --wui-ansi-2: #2a7d2e;
+  --wui-ansi-3: #8a6100;
+  --wui-ansi-4: #0b5cd5;
+  --wui-ansi-5: #8a3fb8;
+  --wui-ansi-6: #0f7b83;
+  --wui-ansi-7: #8c959f;
+  --wui-ansi-8: #57606a;
+  --wui-ansi-9: #d1242f;
+  --wui-ansi-10: #1a7f37;
+  --wui-ansi-11: #9a6700;
+  --wui-ansi-12: #0969da;
+  --wui-ansi-13: #a347d6;
+  --wui-ansi-14: #1b7c83;
+  --wui-ansi-15: #6e7781;
+`
+
+// baseElementCSS styles the rendered elements in terms of the theme
+// variables.
+const baseElementCSS = `html, body { height: 100%; }
 body {
   margin: 0;
   background: var(--wui-bg);

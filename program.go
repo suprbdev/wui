@@ -26,6 +26,7 @@ type config struct {
 	webDir       string
 	noBaseCSS    bool
 	stylesheets  []string
+	theme        Theme
 	keyMap       KeyMap
 	status       StatusFunc
 	noStatusBar  bool
@@ -71,6 +72,42 @@ func WithoutBaseCSS() Option {
 // than once; sheets are added in order. It has no effect in TUI builds.
 func WithStylesheet(css string) Option {
 	return func(c *config) { c.stylesheets = append(c.stylesheets, css) }
+}
+
+// Theme selects the base stylesheet's color palette in WASM builds.
+type Theme int
+
+const (
+	// ThemeDark is the default: light text on a dark background, like
+	// a terminal.
+	ThemeDark Theme = iota
+	// ThemeLight is dark text on a light background, with the ANSI
+	// palette remapped to colors that stay readable on it.
+	ThemeLight
+	// ThemeAuto follows the browser's prefers-color-scheme setting,
+	// switching live when the system appearance changes.
+	ThemeAuto
+)
+
+// String returns the theme's name as used in the data-wui-theme
+// attribute: "dark", "light" or "auto".
+func (t Theme) String() string {
+	switch t {
+	case ThemeLight:
+		return "light"
+	case ThemeAuto:
+		return "auto"
+	}
+	return "dark"
+}
+
+// WithTheme picks the base stylesheet's palette in WASM builds. Apps
+// that choose ANSI colors with a dark terminal in mind should check
+// them under ThemeLight and ThemeAuto. Hosts can also set the
+// data-wui-theme attribute on <html> themselves. It has no effect in
+// TUI builds or with WithoutBaseCSS.
+func WithTheme(t Theme) Option {
+	return func(c *config) { c.theme = t }
 }
 
 // WithKeyMap registers the app's key map with the runtime. wui does not

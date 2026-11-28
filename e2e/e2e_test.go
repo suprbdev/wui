@@ -242,6 +242,22 @@ func TestStylesheetAndClassHooks(t *testing.T) {
 	}
 }
 
+func TestThemeAttributeSwitchesPalette(t *testing.T) {
+	ctx := page(t, 1000)
+	if got := eval[string](t, ctx, `document.documentElement.dataset.wuiTheme`); got != "dark" {
+		t.Fatalf("default data-wui-theme = %q, want dark", got)
+	}
+	dark := eval[string](t, ctx, `getComputedStyle(document.body).backgroundColor`)
+	do(t, ctx, `document.documentElement.dataset.wuiTheme = "light"`)
+	light := eval[string](t, ctx, `getComputedStyle(document.body).backgroundColor`)
+	if dark == light {
+		t.Fatalf("light theme left the background at %s", dark)
+	}
+	if got := eval[string](t, ctx, `css("style-ansi", "color")`); got != "rgb(11, 92, 213)" {
+		t.Errorf("Fg(\"4\") under the light theme = %s, want the light palette's rgb(11, 92, 213)", got)
+	}
+}
+
 func TestSpacerInRowAddsNoHeight(t *testing.T) {
 	ctx := page(t, 1000)
 	a := eval[float64](t, ctx, `byText("spacer-a").getBoundingClientRect().height`)
