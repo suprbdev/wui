@@ -217,6 +217,9 @@ func (a *teaAdapter) handleMouse(m tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if f.IsInput {
 			return a, nil
 		}
+		if f.Cycle != nil {
+			return a, a.apply(f.Cycle(1))
+		}
 		if f.Activate != nil {
 			return a, a.apply(f.Activate())
 		}
@@ -282,11 +285,11 @@ func (a *teaAdapter) routeKeyToFocused(focusedID string, focusables []focusable,
 		return a.model, nil, false
 	}
 
-	if area := findAreaByID(a.model.View(), focusedID); area != nil {
-		return a.routeKeyToArea(*area, m)
+	if target.Area != nil {
+		return a.routeKeyToArea(*target.Area, m)
 	}
 
-	el := findInputByID(a.model.View(), focusedID)
+	el := target.Input
 	if el == nil {
 		return a.model, nil, false
 	}
@@ -376,7 +379,8 @@ func (a *teaAdapter) submitForm(form *FormEl) Msg {
 }
 
 func (a *teaAdapter) View() string {
-	a.focus.SetIDs(focusableIDs(collectFocusables(a.model.View(), a.renderer.Width)))
+	el := a.model.View()
+	a.focus.SetIDs(focusableIDs(collectFocusables(el, a.renderer.Width)))
 	a.renderer.FocusedID = a.focus.FocusedID()
 	// The bar is built before the body so Fill-height layouts know how
 	// many rows remain for them.
@@ -385,7 +389,7 @@ func (a *teaAdapter) View() string {
 	if bar != "" {
 		a.renderer.Reserved = 1
 	}
-	view := a.renderer.Render(a.model.View())
+	view := a.renderer.Render(el)
 	if bar != "" {
 		view = a.withStatusBar(view, bar)
 	}
