@@ -33,6 +33,7 @@ func (p *Program) run() error {
 	if !p.cfg.noBaseCSS {
 		injectBaseCSS(doc)
 	}
+	injectStylesheets(doc, p.cfg.stylesheets)
 	if p.cfg.title != "" {
 		doc.Set("title", p.cfg.title)
 	}

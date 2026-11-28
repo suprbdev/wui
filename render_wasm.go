@@ -4,6 +4,7 @@ package wui
 
 import (
 	"fmt"
+	"strings"
 	"syscall/js"
 )
 
@@ -284,6 +285,7 @@ func (r *wasmRenderer) renderProgress(e ProgressEl, doc js.Value) js.Value {
 		width = 20
 	}
 	bar.Set("style", fmt.Sprintf("width:%dch;", width)+progressCSS(e.Style))
+	applyClass(bar, e.Style)
 	wrap.Call("appendChild", bar)
 
 	if e.ShowLabel {
@@ -404,6 +406,7 @@ func (r *wasmRenderer) renderBox(e BoxEl, doc js.Value) js.Value {
 		css += "justify-content:" + j + ";"
 	}
 	n.Set("style", css+styleToCSS(e.Style))
+	applyClass(n, e.Style)
 	for _, c := range e.Children {
 		r.inRow = e.Direction == Row
 		n.Call("appendChild", r.renderEl(c, doc))
@@ -640,6 +643,7 @@ func (r *wasmRenderer) renderScroll(e ScrollAreaEl, doc js.Value) js.Value {
 		css += fmt.Sprintf("max-height:%dem;max-height:%dlh;", e.MaxHeight, e.MaxHeight)
 	}
 	n.Set("style", css+styleToCSS(e.Style))
+	applyClass(n, e.Style)
 	n.Call("appendChild", r.renderEl(e.Child, doc))
 	return n
 }
@@ -682,7 +686,15 @@ func (r *wasmRenderer) renderTable(e TableEl, doc js.Value) js.Value {
 	return table
 }
 
+// applyClass adds s.Class's names to n's class list.
+func applyClass(n js.Value, s Style) {
+	for _, name := range strings.Fields(s.Class) {
+		n.Get("classList").Call("add", name)
+	}
+}
+
 func applyStyle(n js.Value, s Style) {
+	applyClass(n, s)
 	css := styleToCSS(s)
 	if css != "" {
 		existing := n.Get("style").Get("cssText").String()
@@ -791,6 +803,17 @@ func (r *wasmRenderer) renderResponsive(e ResponsiveEl, doc js.Value, inRow bool
 		n.Call("appendChild", wrap)
 	}
 	return outer
+}
+
+// injectStylesheets appends the WithStylesheet sheets to <head>, in
+// order, after the base stylesheet.
+func injectStylesheets(doc js.Value, sheets []string) {
+	for _, css := range sheets {
+		style := doc.Call("createElement", "style")
+		style.Set("className", "wui-user-css")
+		style.Set("textContent", css)
+		doc.Get("head").Call("appendChild", style)
+	}
 }
 
 // injectBaseCSS appends the default stylesheet to <head>, once.

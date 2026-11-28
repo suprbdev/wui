@@ -87,6 +87,7 @@ func (m model) View() wui.Element {
 		wui.Text("style-right", wui.WithTextStyle(wui.NewStyle().W(30).Aligned(wui.AlignEnd))),
 		wui.Text("style-ansi", wui.WithTextStyle(wui.NewStyle().Fg("4"))),
 		wui.Box(wui.Row, wui.Text("spacer-a"), wui.Spacer(3), wui.Text("spacer-b")),
+		wui.Text("style-class", wui.WithTextStyle(wui.NewStyle().Classed("probe-class"))),
 		wui.Progress(0.5, wui.WithProgressStyle(wui.NewStyle().Fg("#00ff00"))),
 
 		wui.Button("Click", func() wui.Msg { return clickMsg{} }, wui.WithID("click")),
@@ -115,7 +116,8 @@ func (m model) View() wui.Element {
 }
 
 func main() {
-	if err := wui.NewProgram(model{env: "dev"}).Run(); err != nil {
+	sheet := wui.WithStylesheet(`.probe-class { color: rgb(1, 2, 3); } :root { --wui-accent: rgb(4, 5, 6); }`)
+	if err := wui.NewProgram(model{env: "dev"}, sheet).Run(); err != nil {
 		panic(err)
 	}
 }

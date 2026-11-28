@@ -25,6 +25,7 @@ type config struct {
 	serveAddr    string
 	webDir       string
 	noBaseCSS    bool
+	stylesheets  []string
 	keyMap       KeyMap
 	status       StatusFunc
 	noStatusBar  bool
@@ -61,6 +62,15 @@ func WithWebServer(addr, dir string) Option {
 // own styling. It has no effect in TUI builds.
 func WithoutBaseCSS() Option {
 	return func(c *config) { c.noBaseCSS = true }
+}
+
+// WithStylesheet adds CSS to the page in WASM builds, after wui's base
+// stylesheet so its rules win at equal specificity. Use it to override
+// the --wui-* theme variables or to style elements tagged with
+// Style.Class. It works with WithoutBaseCSS too, and may be passed more
+// than once; sheets are added in order. It has no effect in TUI builds.
+func WithStylesheet(css string) Option {
+	return func(c *config) { c.stylesheets = append(c.stylesheets, css) }
 }
 
 // WithKeyMap registers the app's key map with the runtime. wui does not

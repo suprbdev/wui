@@ -160,3 +160,17 @@ func TestBaseCSSDefinesEveryVariableItUses(t *testing.T) {
 		}
 	}
 }
+
+func TestClassedAndMergeCombineClasses(t *testing.T) {
+	s := NewStyle().Classed("a", "b").Classed("b", " c ")
+	if s.Class != "a b c" {
+		t.Errorf("Classed = %q, want %q", s.Class, "a b c")
+	}
+	m := NewStyle().Classed("base").Merge(NewStyle().Classed("variant", "base"))
+	if m.Class != "base variant" {
+		t.Errorf("Merge classes = %q, want %q", m.Class, "base variant")
+	}
+	if got := styleToCSS(NewStyle().Classed("x")); got != "" {
+		t.Errorf("Class must not produce inline CSS, got %q", got)
+	}
+}
