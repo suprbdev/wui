@@ -34,6 +34,20 @@ func TestResponsiveSortsVariants(t *testing.T) {
 	}
 }
 
+func TestResponsiveTiesKeepFirst(t *testing.T) {
+	el := Responsive(
+		At(40, Text("first")),
+		At(0, Text("narrow")),
+		At(40, Text("second")),
+	).(ResponsiveEl)
+	if len(el.Variants) != 2 {
+		t.Fatalf("got %d variants, want 2 after dropping the tie", len(el.Variants))
+	}
+	if got := renderAt(el, 60, 5); !strings.Contains(got, "first") || strings.Contains(got, "second") {
+		t.Fatalf("tie must keep the first variant, got %q", got)
+	}
+}
+
 func TestResponsivePicksByWidth(t *testing.T) {
 	el := Responsive(
 		At(0, Text("narrow")),
