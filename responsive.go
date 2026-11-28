@@ -63,7 +63,14 @@ func Responsive(variants ...Breakpoint) Element {
 		out = append(out, v)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].MinWidth < out[j].MinWidth })
-	return ResponsiveEl{Variants: out}
+	deduped := out[:0]
+	for i, v := range out {
+		if i > 0 && v.MinWidth == deduped[len(deduped)-1].MinWidth {
+			continue
+		}
+		deduped = append(deduped, v)
+	}
+	return ResponsiveEl{Variants: deduped}
 }
 
 // At pairs a minimum available width with the content to show at or
