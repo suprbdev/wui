@@ -25,6 +25,9 @@ import (
 var (
 	serverURL string
 	chromeBin string
+
+	// browser is the context of the one Chrome every test opens tabs in.
+	browser context.Context
 )
 
 func TestMain(m *testing.M) {
@@ -55,6 +58,28 @@ func run(m *testing.M) int {
 	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
 	defer srv.Close()
 	serverURL = srv.URL + "/"
+
+	opts := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chromeBin),
+		chromedp.NoSandbox,
+	)
+	actx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
+	defer cancelAlloc()
+	bctx, cancelBrowser := chromedp.NewContext(actx)
+	defer cancelBrowser()
+	started := make(chan error, 1)
+	go func() { started <- chromedp.Do(bctx) }()
+	select {
+	case err := <-started:
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "e2e: start browser:", err)
+			return 1
+		}
+	case <-time.After(3 * time.Minute):
+		fmt.Fprintln(os.Stderr, "e2e: browser did not start within 3 minutes")
+		return 1
+	}
+	browser = bctx
 	return m.Run()
 }
 
@@ -103,23 +128,17 @@ func buildProbe(dir string) error {
 	return os.WriteFile(filepath.Join(dir, "index.html"), []byte(indexHTML), 0o644)
 }
 
-// page opens the probe in a fresh headless browser at the given
+// page opens the probe in a new tab of the shared browser at the given
 // viewport width and returns a context for running actions against it.
 func page(t *testing.T, width int) context.Context {
 	t.Helper()
-	opts := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(chromeBin),
-		chromedp.NoSandbox,
-		chromedp.WindowSize(width, 900),
-	)
-	actx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
-	ctx, cancelCtx := chromedp.NewContext(actx)
-	ctx, cancelTimeout := context.WithTimeout(ctx, 60*time.Second)
-	t.Cleanup(func() {
-		cancelTimeout()
-		cancelCtx()
-		cancelAlloc()
-	})
+	tab, cancelTab := chromedp.NewContext(browser)
+	t.Cleanup(cancelTab)
+	if err := chromedp.Do(tab); err != nil {
+		t.Fatalf("open tab: %v", err)
+	}
+	ctx, cancelTimeout := context.WithTimeout(tab, 60*time.Second)
+	t.Cleanup(cancelTimeout)
 	if err := chromedp.Do(ctx,
 		chromedp.EmulateViewport(int64(width), 900),
 		chromedp.Navigate(serverURL),
