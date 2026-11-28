@@ -122,7 +122,7 @@ func TestCardChildrenReachableByWalkers(t *testing.T) {
 	if len(fs) != 2 {
 		t.Fatalf("focusables inside Card not collected: got %d, want 2", len(fs))
 	}
-	if findInputByID(tree, "name") == nil {
-		t.Error("findInputByID does not descend into Card")
+	if fs[0].Input == nil || fs[0].Input.ID != "name" {
+		t.Errorf("focusable for the input does not carry the element: %+v", fs[0])
 	}
 }

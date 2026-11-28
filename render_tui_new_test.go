@@ -214,30 +214,3 @@ func TestBuildStatusKeepsWebLinkAlongsideCustomSegments(t *testing.T) {
 		t.Errorf("hidden status = %+v, want no items", hidden)
 	}
 }
-
-func TestFindInputAndAreaByID(t *testing.T) {
-	tree := Box(Column,
-		Card("c", Input("name", WithValue("v"))),
-		Scroll(TextArea("bio", WithAreaValue("hello")), 5),
-	)
-
-	in := findInputByID(tree, "name")
-	if in == nil || in.Value != "v" {
-		t.Errorf("findInputByID = %+v, want the nested input", in)
-	}
-	if findInputByID(tree, "missing") != nil {
-		t.Error("findInputByID found a nonexistent input")
-	}
-
-	area := findAreaByID(tree, "bio")
-	if area == nil || area.Value != "hello" {
-		t.Errorf("findAreaByID = %+v, want the nested textarea", area)
-	}
-	// A TextArea must not be mistaken for a TextInput and vice versa.
-	if findInputByID(tree, "bio") != nil {
-		t.Error("findInputByID matched a TextAreaEl")
-	}
-	if findAreaByID(tree, "name") != nil {
-		t.Error("findAreaByID matched a TextInputEl")
-	}
-}

@@ -3,6 +3,7 @@
 package wui
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -36,6 +37,10 @@ type tuiRenderer struct {
 	// choose their variant. Zero means "not yet constrained", in
 	// which case the terminal width applies.
 	avail int
+
+	// buttonKeys numbers duplicate button focus keys during a render;
+	// see focusKeys.
+	buttonKeys focusKeys
 
 	inputs map[string]*tuiInputState
 	areas  map[string]*tuiAreaState
@@ -93,7 +98,31 @@ func newTUIRenderer(width, height int, zones *zone.Manager) *tuiRenderer {
 }
 
 func (r *tuiRenderer) Render(el Element) string {
+	r.buttonKeys = focusKeys{}
 	return r.renderEl(el)
+}
+
+// focusKeys makes button focus keys unique within one view. Buttons
+// without an ID derive their key from the label, so two "Delete"
+// buttons would share one; the second and later get "#2", "#3"
+// suffixes. collectFocusables and the renderer both number buttons in
+// tree order, so they agree on every key.
+type focusKeys map[string]int
+
+// next returns the unique key for the next button whose derived key is
+// base.
+func (k focusKeys) next(base string) string {
+	k[base]++
+	if n := k[base]; n > 1 {
+		return fmt.Sprintf("%s#%d", base, n)
+	}
+	return base
+}
+
+// focusedOn reports whether the control with the given ID has focus.
+// An empty ID never does: controls without IDs cannot join the ring.
+func (r *tuiRenderer) focusedOn(id string) bool {
+	return id != "" && r.FocusedID == id
 }
 
 // focusable describes one element the Tab ring can land on. Inputs
@@ -112,6 +141,11 @@ type focusable struct {
 	// moving the selection by delta options, so arrow keys can step
 	// through the list the way a browser dropdown does.
 	Cycle func(delta int) Msg
+
+	// Input and Area hold the element for text inputs and text areas,
+	// so key routing edits the control that is actually on screen.
+	Input *TextInputEl
+	Area  *TextAreaEl
 }
 
 // collectFocusables walks the tree and returns focus-ring entries in
@@ -120,25 +154,29 @@ type focusable struct {
 // visible controls join the ring.
 func collectFocusables(el Element, width int) []focusable {
 	var out []focusable
+	keys := focusKeys{}
 	var walk func(Element, *FormEl)
 	walk = func(e Element, form *FormEl) {
 		switch v := e.(type) {
 		case TextInputEl:
-			if v.ID != "" {
-				out = append(out, focusable{ID: v.ID, IsInput: true, Form: form})
+			if v.ID != "" && !v.Disabled {
+				in := v
+				out = append(out, focusable{ID: v.ID, IsInput: true, Form: form, Input: &in})
 			}
 		case ButtonEl:
+			key := keys.next(buttonFocusKey(v))
 			if v.Disabled {
 				return
 			}
 			if v.OnClick != nil {
-				out = append(out, focusable{ID: buttonFocusKey(v), Activate: v.OnClick, Form: form})
+				out = append(out, focusable{ID: key, Activate: v.OnClick, Form: form})
 			} else if form != nil && form.OnSubmit != nil {
-				out = append(out, focusable{ID: buttonFocusKey(v), Form: form})
+				out = append(out, focusable{ID: key, Form: form})
 			}
 		case TextAreaEl:
-			if v.ID != "" {
-				out = append(out, focusable{ID: v.ID, IsInput: true, Form: form})
+			if v.ID != "" && !v.Disabled {
+				area := v
+				out = append(out, focusable{ID: v.ID, IsInput: true, Form: form, Area: &area})
 			}
 		case SelectEl:
 			if v.Disabled || v.ID == "" {
@@ -151,7 +189,7 @@ func collectFocusables(el Element, width int) []focusable {
 				Cycle: func(delta int) Msg { return selectChangeMsg(sel, selectCycle(sel, delta)) },
 			})
 		case CheckboxEl:
-			if v.Disabled {
+			if v.Disabled || v.ID == "" {
 				return
 			}
 			cb := v
@@ -209,6 +247,8 @@ func (r *tuiRenderer) formValues(form FormEl) map[string]string {
 			if v.ID != "" {
 				values[v.ID] = v.Value
 			}
+		case ResponsiveEl:
+			walk(v.pick(r.Width))
 		default:
 			for _, c := range Children(e) {
 				walk(c)
@@ -227,30 +267,6 @@ func focusableIDs(items []focusable) []string {
 		ids[i] = it.ID
 	}
 	return ids
-}
-
-func findInputByID(el Element, id string) *TextInputEl {
-	found, ok := Find(el, func(e Element) bool {
-		v, isInput := e.(TextInputEl)
-		return isInput && v.ID == id
-	})
-	if !ok {
-		return nil
-	}
-	v := found.(TextInputEl)
-	return &v
-}
-
-func findAreaByID(el Element, id string) *TextAreaEl {
-	found, ok := Find(el, func(e Element) bool {
-		v, isArea := e.(TextAreaEl)
-		return isArea && v.ID == id
-	})
-	if !ok {
-		return nil
-	}
-	v := found.(TextAreaEl)
-	return &v
 }
 
 // ensureInput creates (if absent) and syncs placeholder/value for the
@@ -428,7 +444,7 @@ func (r *tuiRenderer) renderSelect(e SelectEl) string {
 	if e.Disabled {
 		return style.Faint(true).Render(label)
 	}
-	if r.FocusedID == e.ID {
+	if r.focusedOn(e.ID) {
 		style = style.Reverse(true)
 	}
 	out := style.Render(label)
@@ -447,7 +463,7 @@ func (r *tuiRenderer) renderTextArea(e TextAreaEl) string {
 		rows = 4
 	}
 	value := r.ensureArea(e)
-	focused := r.FocusedID == e.ID
+	focused := r.focusedOn(e.ID)
 
 	body := value
 	faint := false
@@ -901,21 +917,25 @@ func alignToPosition(a Align) lipgloss.Position {
 }
 
 func (r *tuiRenderer) renderButton(e ButtonEl) string {
+	if r.buttonKeys == nil {
+		r.buttonKeys = focusKeys{}
+	}
+	key := r.buttonKeys.next(buttonFocusKey(e))
 	label := "[ " + e.Label + " ]"
 	style := styleToLipgloss(e.Style)
 	if e.Disabled {
 		style = style.Faint(true)
 		return style.Render(label)
 	}
-	if r.FocusedID == buttonFocusKey(e) {
+	if r.focusedOn(key) {
 		style = style.Reverse(true)
 	}
-	return r.zones.Mark(buttonFocusKey(e), style.Render(label))
+	return r.zones.Mark(key, style.Render(label))
 }
 
 func (r *tuiRenderer) renderTextInput(e TextInputEl) string {
 	in := r.ensureInput(e)
-	focused := r.FocusedID == e.ID
+	focused := r.focusedOn(e.ID)
 	if focused && !in.Focused() {
 		in.Focus()
 	} else if !focused && in.Focused() {
@@ -942,7 +962,7 @@ func (r *tuiRenderer) renderCheckbox(e CheckboxEl) string {
 	if e.Disabled {
 		return style.Faint(true).Render(label)
 	}
-	if r.FocusedID == e.ID {
+	if r.focusedOn(e.ID) {
 		style = style.Reverse(true)
 	}
 	return r.zones.Mark(e.ID, style.Render(label))
