@@ -897,6 +897,28 @@ All bubbletea/lipgloss/bubbles code is behind `//go:build !js`. All `syscall/js`
 
 ---
 
+## Testing views
+
+A View is a pure function of the model, so both renderings can be tested in plain `go test`, with no terminal or browser:
+
+```go
+func TestEmptyState(t *testing.T) {
+    view := model{}.View()
+
+    tui := wui.RenderTUISized(view, 60, 10)   // what the terminal shows
+    if !strings.Contains(tui, "Nothing to do") { t.Fatal(tui) }
+
+    html := wui.RenderHTML(view)               // what the browser build puts in #wui-root
+    if !strings.Contains(html, `<input id="new-todo"`) { t.Fatal(html) }
+}
+```
+
+`RenderHTML` produces the same semantic HTML the WASM renderer builds: tags, classes and inline styles, with current values reflected as attributes, and no event wiring. Attributes are sorted, so the output is stable enough for golden files. `RenderHTMLPage(title, el)` wraps it in a standalone document with the base stylesheet, for static exports such as an HTML report from a terminal tool.
+
+The browser behaviour itself (events, focus, patching) is covered by the browser tests in `e2e/` (`make e2e`).
+
+---
+
 ## Architecture
 
 ```
@@ -975,6 +997,14 @@ Exercises the framework features rather than a domain: declarative key bindings 
 ### Timer (`example/timer/`)
 
 A stopwatch: Cmd-driven self-rescheduling ticks, start/stop/reset, bordered display.
+
+### Layout (`example/layout/`)
+
+The layout helpers side by side, switchable at runtime: an `AppShell` frame with a collapsing `Sidebar`, a `Split` pair of panes, and a `Centered` login screen. Resize the terminal or browser window to watch the sidebar collapse.
+
+### Gallery (`example/gallery/`)
+
+Every built-in element with live state and the default styles, for comparing the terminal and browser renderings, or for checking a theme.
 
 ---
 
